@@ -261,6 +261,7 @@ describe('pad held values (D-169)', () => {
         { address: '/member/m02/reset', args: [{ type: 'i', value: 1 }] },
       ],
       bundle: false,
+      keyList: false,
     })
     expect(values.actionMessages('members', 'ghost', undefined)).toEqual({ ok: false, reason: 'unknown-action: members.ghost' })
   })
@@ -274,6 +275,7 @@ describe('pad held values (D-169)', () => {
       ok: true,
       messages: ['l09', 'l01', 'l02'].map(key => ({ address: `/light/${key}/off`, args: [{ type: 'i', value: 0 }] })),
       bundle: false,
+      keyList: false,
     })
     // 名前空間を渡さなければ保持値にある行だけ
     expect(values.actionMessages('lights', 'off', undefined)).toMatchObject({ ok: true, messages: [{ address: '/light/l09/off' }] })
@@ -331,12 +333,14 @@ describe('UI-managed rows and values sent with a table action (HID-557)', () => 
     expect(values.actionMessages('members', 'commit', 'm01')).toEqual({
       ok: true,
       bundle: true,
+      keyList: true,
       // slot は「送り直す」が切なので載せない
       messages: [keyList('m01', 'm02'), { address: '/member/m01/active', args: [{ type: 'i', value: 1 }] }, { address: '/member/m01/commit', args: [{ type: 'i', value: 1 }] }],
     })
     expect(values.actionMessages('members', 'commitAll', undefined)).toEqual({
       ok: true,
       bundle: true,
+      keyList: true,
       messages: [
         keyList('m01', 'm02'),
         { address: '/member/m01/active', args: [{ type: 'i', value: 1 }] },

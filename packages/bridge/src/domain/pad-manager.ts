@@ -417,10 +417,10 @@ export function createPadManager(deps: {
             return true
           }
           // ロック中の行を含むなら、どの行へも送らずに断る(一部の行だけ送ると全行のアクションが半端に効く)。
-          // 行の一覧(keysAddress)は行のマスではないので、表の根の下のアドレスでも行のロックに引かない(PR #191 のレビュー)
-          const table = active?.pad.widgets.find(candidate => candidate.id === frame.widget)
-          const keysAddress = table?.kind === 'table' && table.rows.source === 'ui' ? table.rows.keysAddress : undefined
-          const locked = lockRejection(planned.messages.filter(message => message.address !== keysAddress).flatMap(message => refsOf(message.address, message.args)), clientId, undefined)
+          // 先頭に置いた行の一覧(keysAddress)は行のマスではないので、表の根の下のアドレスでも行のロックに引かない。
+          // アドレスで除くと、同じアドレスのトリガまでロックを素通りするので、置いたメッセージだけを除く(PR #191 のレビュー)
+          const checked = planned.keyList ? planned.messages.slice(1) : planned.messages
+          const locked = lockRejection(checked.flatMap(message => refsOf(message.address, message.args)), clientId, undefined)
           if (locked !== null) {
             deps.publish({ v: 1, type: 'notice', level: 'error', code: 'locked', detail: locked }, clientId)
             return true

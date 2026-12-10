@@ -702,6 +702,19 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
     expect(fireBundle).toHaveBeenCalledTimes(1)
   })
 
+  it('still checks the row lock of a trigger whose address equals the key list address', () => {
+    const { manager, fire, fireBundle, save, publish } = setupRows(ref => 'key' in ref && ref.key === 'a' ? 'other' : null)
+    const pad = tablePad(['a'])
+    pad.widgets[0]!.rows.keysAddress = '/mb/a/apply'
+    pad.widgets[0]!.actions = [{ id: 'one', label: '', scope: 'row', address: 'apply', args: [{ type: 'T' }] }] as typeof pad.widgets[0]['actions']
+    save(pad)
+    publish.mockClear()
+    manager.handleUiFrame({ v: 1, type: 'osc.padAction', name: 'live', version: 'run1-1', widget: 'mb', action: 'one', key: 'a' }, 'c1')
+    expect(fire).not.toHaveBeenCalled()
+    expect(fireBundle).not.toHaveBeenCalled()
+    expect(publish.mock.calls.map(([frame]) => frame.type)).toContain('notice')
+  })
+
   it('keeps an existing pad without defaults as it was: added rows get no values', () => {
     const { fire, save, saved } = setupRows()
     const plain = (keys: string[]) => {

@@ -318,9 +318,9 @@ export interface PadValues {
    * 表のアクションの送るもの(row は key の行、all は全行)。ターゲットが持つ行の全行は、保持値にある行と、namespace(OSCQuery の
    * 名前空間のアドレス。全行のアクションのときだけ読む)から拾った行(SPA が表に出す行と同じ規則。HID-500)。
    * sendValues のアクションは、決まった値の前に行の一覧(UI で管理する行で keysAddress があれば)とその範囲の行の「送り直す」欄の
-   * 保持値を置き、bundle を true にする(1 データグラムで送る。HID-557)
+   * 保持値を置き、bundle を true にする(1 データグラムで送る。HID-557)。keyList は先頭が行の一覧か(行のロックに引かない)
    */
-  actionMessages(widgetId: string, actionId: string, key: string | undefined, namespace?: () => Iterable<string>): { ok: true; messages: { address: string; args: OscArg[] }[]; bundle: boolean } | { ok: false; reason: string }
+  actionMessages(widgetId: string, actionId: string, key: string | undefined, namespace?: () => Iterable<string>): { ok: true; messages: { address: string; args: OscArg[] }[]; bundle: boolean; keyList: boolean } | { ok: false; reason: string }
   /** そのマスに保持値があるか(足した行の初めの値で、引き継いだ値を上書きしないため。HID-557) */
   hasCell(widgetId: string, key: string, columnId: string): boolean
   /** 自動の再送と手動の同期で送るもの(「送り直す」の部品だけ。UI で管理する行の一覧を先に置く) */
@@ -497,7 +497,7 @@ export function createPadValues(): PadValues {
           : padTargetRows(rowKeys.get(widgetId) ?? [], namespace === undefined ? [] : padTargetRowKeys(table.address, namespace()))
       }
       const fixed = keys.map(row => ({ address: cellAddress(table, row, action.address), args: args.args.map(arg => ({ ...arg })) }))
-      if (action.sendValues !== true) return { ok: true, messages: fixed, bundle: false }
+      if (action.sendValues !== true) return { ok: true, messages: fixed, bundle: false, keyList: false }
       // 値 → 決まった値の順(受け側が値を受けてからトリガを処理する。旧アクションの steps と同じ)。行の中は欄の並び
       const messages: { address: string; args: OscArg[] }[] = []
       const list = keyListMessage(table)
@@ -511,7 +511,7 @@ export function createPadValues(): PadValues {
           if (converted.ok) messages.push({ address: cell.address, args: converted.args })
         }
       }
-      return { ok: true, messages: [...messages, ...fixed], bundle: true }
+      return { ok: true, messages: [...messages, ...fixed], bundle: true, keyList: list !== null }
     },
 
     resendMessages() {
