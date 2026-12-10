@@ -59,6 +59,18 @@ describe('pad values file (D-169)', () => {
     expect(store.load('other')).toEqual(VALUES)
   })
 
+  it('writes a pending save under another case before deleting, so it cannot come back afterwards (PR #201)', () => {
+    const { store, fire } = setup()
+    store.save('LIVE', VALUES)
+    store.delete('live')
+    fire()
+    // 消したファイルは戻らない。大文字小文字を区別するファイルシステム(Linux)では `LIVE` は別のファイルとして書いて残し、
+    // 区別しないもの(Windows・macOS)では同じファイルなので書いた後に消えている
+    expect(fs.readdirSync(dir).filter(entry => entry === 'live.pad-values.json')).toEqual([])
+    const sensitive = !fs.existsSync(path.join(dir, 'Live.pad-values.json')) && fs.readdirSync(dir).includes('LIVE.pad-values.json')
+    expect(store.load('LIVE')).toEqual(sensitive ? VALUES : null)
+  })
+
   it('flushes a pending save before reading the same pad', () => {
     const { store } = setup()
     store.save('live', VALUES)

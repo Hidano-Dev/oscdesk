@@ -135,6 +135,14 @@ export function createPadValuesFileStore(options: {
       if (!isValidSurfaceName(name)) return
       // 書き込み待ちを先に捨てる(消した後に間引きの書き込みでファイルが戻らないように)
       pending.delete(name)
+      // 大文字小文字だけが違う名前の書き込み待ち(`LIVE` で採用していた間の操作など)は、先に書いてから消す。大文字小文字を
+      // 区別しないファイルシステムでは同じファイルなので、残すと消した後に書き戻される。区別するなら別のファイルなので、
+      // 捨てずに書いて残す(PR #201 のレビュー)
+      for (const [other, values] of [...pending]) {
+        if (other.toLowerCase() !== name.toLowerCase()) continue
+        pending.delete(other)
+        write(other, values)
+      }
       const file = padValuesFilePath(dir, name)
       try {
         options.fs.rmSync(file, { force: true })
