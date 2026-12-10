@@ -27,7 +27,7 @@
 - **任意の受信の報告**: 受け口は処理しなかった受信を `/sys/ignored`(行の無いアドレス)・`/sys/failed`(型・Record の不一致、例外)でエコーの後に知らせてよい(任意の契約。件数と文字数に上限)。(D-105)
 - **受け口のパッケージ**: UPM パッケージ `com.hidano.oscdesk`(本体は別リポジトリ `Hidano-Dev/oscdesk-unity` の `Packages/com.hidano.oscdesk/`、中核 `Runtime/Core/` は `UnityEngine` 非依存)。SemVer で、契約の Unity 側の振る舞いを変える変更は major。npmjs への公開は所有者の手動。ライセンスは oscdesk と同じ MIT。git の URL は `https://github.com/Hidano-Dev/oscdesk-unity.git?path=Packages/com.hidano.oscdesk`。(D-096・D-136・D-180)
 - **契約と見本の正**: Unity との契約 `docs/UNITY_PROTOCOL.md` と言語間の見本(`protocol/osc-binary-samples.json`)の正は本リポジトリ。`oscdesk-unity` はパッケージに写しを持ち、その CI が写しを本リポジトリの `main` と比べる。見本を変えたら `oscdesk-unity` で写し直す。設計図の見本(`catalog-samples.json`)は設計図と一緒に撤去した。(D-136)
-- **自前のコーデックとトランスポート**: 受け口は外部の OSC ライブラリを使わず、OSC 1.0 のコーデックと IPv4 の UDP ソケット 1 本(受信と送信を兼ねる。`SIO_UDP_CONNRESET` を切る)を持つ。言語間のバイト列の見本は `protocol/osc-binary-samples.json`。(D-095。覆した: D-015)
+- **自前のコーデックとトランスポート**: 受け口は外部の OSC ライブラリを使わず、OSC 1.0 のコーデックと IPv4 の UDP ソケット 1 本(受信と送信を兼ねる。`SIO_UDP_CONNRESET` を切る)を持つ。C# の `bool` は `T` / `F` で書く(エコーは 0/1 の `int` に直してから書く。D-172)。言語間のバイト列の見本は `protocol/osc-binary-samples.json` で、`T` / `F` の見本も TS と C# の両方が確かめる。(D-095・D-183。覆した: D-015)
 - **振り分けの仕組み**: 受け手は基底 `OscTarget` を継承して有効化で `OscRegistry` に登録し、実行中の重複は後からの登録を受け付けない。生成担当 `OscSpawner` は命令で渡された名前を対象名にする。`OscReceiver` はシリアライズ値と公開 API を保ったまま、受信・Link・Router を中核に分け、対応表の行をアドレスごとに Registry へ載せる。シーンの中で重なった対象名はエディタが保存時と Play の開始時に付け直す。(D-107・D-108・D-109)
 - **アドレスのパターンと処理量の上限**: 振り分けは OSC 1.0 のパターン(`?` `*` `[]` `{}`)を解釈し、1 通・1 フレームの呼び出し数と判定量に上限を置く。1 データグラムは 1024 メッセージ、1 フレームは 4096 メッセージまで(bundle は丸ごと捨てるか丸ごと遅らせる)。(D-106・D-130)
 - **ログの出し分け**: 行の無いアドレスの警告は既定でオフ(`logUnboundAddresses`)。型・Record の不一致と読めないデータは `logMismatches`(旧 `logUnhandled`)で既定で毎回出す。(D-102)

@@ -9,7 +9,7 @@ import { decodeOscPacket, encodeOscPacket } from './osc-codec'
 
 // protocol/osc-binary-samples.json は Unity の受け口(別リポジトリ oscdesk-unity の EditMode テストが写しを読む。D-136)も読む言語間の契約(D-095)。
 // ブリッジが送るバイト列と受け口が読むバイト列が同じ見本に縛られていないと、片側だけの変更で黙って食い違う
-type SampleArg = { type: 'i' | 'f' | 's' | 'b'; value: number | string }
+type SampleArg = { type: 'i' | 'f' | 's' | 'b'; value: number | string } | { type: 'T' | 'F' }
 type SampleMessage = { address: string; args: SampleArg[] }
 type SampleBundle = { timeTag: { seconds: number; fractions: number }; packets: SamplePacket[] }
 type SamplePacket = SampleMessage | SampleBundle
@@ -48,6 +48,9 @@ function toArg(arg: SampleArg): OscArg {
       return { type: 's', value: arg.value as string }
     case 'b':
       return { type: 'b', value: Uint8Array.from(Buffer.from(arg.value as string, 'hex')) }
+    case 'T':
+    case 'F':
+      return { type: arg.type }
   }
 }
 
@@ -81,13 +84,14 @@ describe('protocol/osc-binary-samples.json', () => {
     expect(misaligned.map((sample) => sample.error)).toEqual([true])
   })
 
-  // ブリッジはパッドのトグル(type 'T')を T / F の型タグで送る(HID-492)。受け口が T / F を bool として読む見本と
-  // 同じバイト列を作ることで、送る側と読む側を同じ見本に縛る(見本そのものは oscdesk-unity の写しと揃えるため変えない)
-  it('encodes T / F to the bytes of the receiver sample "T and F decode as bool" and decodes them back', () => {
-    const sample = samples.receiverDecode.find((entry) => entry.name === 'T and F decode as bool')
-    expect(sample).toBeDefined()
-    const packet: OscPacket = { address: '/demo/flag', args: [{ type: 'T' }, { type: 'F' }, { type: 'i', value: 7 }] }
-    expect(toHex(encodeOscPacket(packet))).toBe(sample!.hex)
-    expect(decodeOscPacket(Buffer.from(sample!.hex, 'hex'))).toEqual(packet)
+  // ブリッジはパッドのトグル(type 'T')を T / F の型タグで送る(HID-492)。受け口も bool を T / F で書く(D-183)ので、
+  // T / F の見本は messages にあり、上のループで両方向を確かめる。受け口だけが見る「T and F decode as bool」と同じ
+  // バイト列であることもここで縛る
+  it('keeps the T / F message sample on the same bytes as the receiver sample "T and F decode as bool"', () => {
+    const receiver = samples.receiverDecode.find((entry) => entry.name === 'T and F decode as bool')
+    const message = samples.messages.find((entry) => entry.name === 'T and F between other arguments')
+    expect(receiver).toBeDefined()
+    expect(message).toBeDefined()
+    expect(message!.hex).toBe(receiver!.hex)
   })
 })
