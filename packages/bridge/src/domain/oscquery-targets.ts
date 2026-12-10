@@ -73,6 +73,8 @@ export interface OscQueryTargets {
   destinations(): readonly OscQueryDestination[]
   /** 載せている候補のアドレス(全ターゲット。osc.queryTargets で SPA に渡すパレットと同じもの) */
   paletteAddresses(): Iterable<string>
+  /** 載せている候補の項目(全ターゲット)。選択の候補をターゲットの VALS から取るのに使う(D-179) */
+  paletteItems(): Iterable<PaletteItem>
   close(): void
 }
 
@@ -572,6 +574,9 @@ export function createOscQueryTargets(deps: {
     // 候補は全体で 26 万件まで届きうるので、配列に写さずに順に渡す(拾う側は行の上限で止める)
     *paletteAddresses() {
       for (const target of targets.values()) for (const item of target.palette) yield item.address
+    },
+    *paletteItems() {
+      for (const target of targets.values()) yield* target.palette
     },
     close() {
       closed = true

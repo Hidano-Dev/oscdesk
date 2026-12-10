@@ -140,6 +140,42 @@ describe('OSCQuery targets (D-168)', () => {
     }
   })
 
+  test('follows a select\'s options from the target VALS without re-editing the pad (D-179)', async () => {
+    const httpPort = await reserveTcpPort()
+    const namespaceFile = path.join(workDir, 'namespace.json')
+    const namespace = (vals: string[]) => JSON.stringify({ CONTENTS: { lip: { CONTENTS: { mic: { TYPE: 's', ACCESS: 3, RANGE: [{ VALS: vals }] } } } } })
+    fs.writeFileSync(namespaceFile, namespace(['usb']))
+    stack = await startStack({
+      mockArgs: ['--oscquery-port', String(httpPort), '--oscquery-namespace', namespaceFile],
+      configOverrides: {
+        surfaces: { dir: path.join(workDir, 'surfaces') },
+        oscQuery: { mdns: false, targets: [{ host: '127.0.0.1', port: httpPort }], refreshDebounceMs: 50 },
+      },
+    })
+    await stack.client.waitForFrame(frame => isTargets(frame) && frame.targets[0]?.status === 'ready', 20_000)
+    stack.client.send({
+      v: 1, type: 'osc.padSave', name: 'live', pad: {
+        format: 'oscdesk-pad', version: 2, rows: 1, columns: 1,
+        widgets: [{ id: 'mic', kind: 'select', row: 0, column: 0, label: 'Mic', address: '/lip/mic', type: 's', options: [], optionsFromTarget: true }],
+      },
+    })
+    const adopted = await stack.client.waitForFrame(frame => frame.type === 'osc.padDocument')
+    const version = adopted.type === 'osc.padDocument' ? adopted.version : ''
+    const set = (value: string) => stack!.client.send({ v: 1, type: 'osc.padSet', name: 'live', version, widget: 'mic', value })
+
+    set('usb')
+    expect(await stack.client.waitForFrame(frame => frame.type === 'osc.message' && frame.address === '/lip/mic', 10_000)).toMatchObject({ args: [{ type: 's', value: 'usb' }] })
+    // ターゲットに無い候補は断る
+    set('bt')
+    expect(await stack.client.waitForFrame(frame => frame.type === 'notice' && frame.code === 'pad-set-rejected', 10_000)).toMatchObject({ detail: 'not-an-option (mic)' })
+
+    // ターゲットが VALS を変えると(PATH_CHANGED)、パッドを編集し直さずに新しい候補を送れる
+    fs.writeFileSync(namespaceFile, namespace(['usb', 'bt']))
+    await stack.client.waitForFrame(frame => isTargets(frame) && frame.targets[0]?.palette.some(item => item.range[0]?.vals?.includes('bt') === true) === true, 10_000)
+    set('bt')
+    expect(await stack.client.waitForFrame(frame => frame.type === 'osc.message' && frame.address === '/lip/mic' && frame.args[0]?.type === 's' && frame.args[0].value === 'bt', 10_000)).toBeTruthy()
+  })
+
   test('finds a target by mDNS on a private port and rereads it when a restarted target announces itself', async () => {
     const mdnsPort = await reserveUdpPort()
     const httpPort = await reserveTcpPort()

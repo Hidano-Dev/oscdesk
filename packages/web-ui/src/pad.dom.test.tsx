@@ -5,7 +5,7 @@ import { render } from 'preact'
 import { act } from 'preact/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { PadWidget } from '@oscdesk/shared'
+import { PadDocumentSchema, type PadWidget } from '@oscdesk/shared'
 
 import { App } from './app'
 import { PAD_NAME, PAD_VERSION, STAGE_PAD, padDocumentFrame, padListFrame, padValuesFrame } from './pad-test-support'
@@ -212,6 +212,44 @@ describe('pad main screen: run (happy-dom)', () => {
     const before = sent('osc.padDocumentRequest').length
     receive({ v: 1, type: 'notice', level: 'error', code: 'pad-set-rejected', detail: 'out-of-range: count' })
     expect(sent('osc.padDocumentRequest')).toHaveLength(before + 1)
+  })
+})
+
+describe('select options from the target VALS (D-179, happy-dom)', () => {
+  const TARGET_PAD = PadDocumentSchema.parse({
+    format: 'oscdesk-pad', version: 2, rows: 2, columns: 2,
+    widgets: [
+      { id: 'mic', kind: 'select', row: 0, column: 0, label: 'Mic', address: '/lip/mic', type: 's', options: [{ value: 'none', label: 'なし' }], optionsFromTarget: true },
+      { id: 'vp', kind: 'table', row: 1, column: 0, columnSpan: 2, label: 'Members', address: '/vp/member', rows: { source: 'ui', keys: [{ key: 'm1', label: 'M1' }] },
+        columns: [{ id: 'seg', label: 'Segment', address: 'segment', kind: 'select', type: 's', options: [], optionsFromTarget: true }] },
+    ],
+  })
+  const targets = (...vals: [string, string[]][]) => ({
+    v: 1, type: 'osc.queryTargets', mdns: 'running',
+    targets: [{
+      id: 'u', source: 'mdns', name: 'Unity', host: '192.168.1.20', httpPort: 9100, oscPort: 7090, bootId: null, pathEvents: true,
+      status: 'ready', error: null, fetchedAt: null, unsupported: [], dropped: 0,
+      palette: vals.map(([address, values]) => ({ address, type: 's', access: 3, description: null, extendedType: null, range: [{ min: null, max: null, vals: values }], kind: 'select', hold: true })),
+    }],
+  })
+  const optionTexts = (select: HTMLSelectElement | null | undefined) => [...(select?.options ?? [])].map(option => option.textContent)
+
+  it('lists the fixed options first, then the current VALS, and follows the target without re-editing', () => {
+    const { receive, widget, sent } = mount()
+    receive(padDocumentFrame(TARGET_PAD, { revision: 2 }))
+    const mic = () => widget('mic')?.querySelector<HTMLSelectElement>('select')
+    const segment = () => widget('vp')?.querySelector<HTMLSelectElement>('[data-row="m1"] select')
+    expect(optionTexts(mic())).toEqual(['—', 'なし'])
+    receive(targets(['/lip/mic', ['usb', 'none']], ['/vp/member/m1/segment', ['walk']]))
+    expect(optionTexts(mic())).toEqual(['—', 'なし', 'usb'])
+    expect(optionTexts(segment())).toEqual(['—', 'walk'])
+    receive(targets(['/lip/mic', ['bt']]))
+    expect(optionTexts(mic())).toEqual(['—', 'なし', 'bt'])
+    act(() => {
+      mic()!.value = '1'
+      mic()!.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(sent('osc.padSet').at(-1)).toMatchObject({ widget: 'mic', value: 'bt' })
   })
 })
 

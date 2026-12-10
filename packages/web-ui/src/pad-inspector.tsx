@@ -336,6 +336,9 @@ function OptionsEditor({ edit, widget, control, part }: { edit: PadEditStore; wi
   const partKey = partKeyOf(part)
   return (
     <>
+      <Row name="ターゲットの候補">
+        <Check label="OSCQuery の VALS を候補に足す(下の候補は先頭に固定)" checked={control.optionsFromTarget === true} disabled={edit.formLocked.value} onChange={(optionsFromTarget) => edit.edit({ op: 'setOptionsFromTarget', widget, ...withPart, optionsFromTarget })} />
+      </Row>
       {options.map((option, index) => {
         const key = fieldKeyOf('setOption', widget, partKey, index)
         const valueText = () => edit.fieldTexts.peek().get(`${key}|value`) ?? editText(option.value)

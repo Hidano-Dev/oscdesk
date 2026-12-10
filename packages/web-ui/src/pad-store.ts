@@ -11,8 +11,11 @@ import { batch, computed, signal } from '@preact/signals'
 import {
   WIRE_PROTOCOL_VERSION,
   isHoldingWidget,
+  targetVals,
+  withTargetOptions,
   type LockRef,
   type OscQueryTargetView,
+  type PadControl,
   type PadDocument,
   type PadTableWidget,
   type PadValue,
@@ -505,6 +508,21 @@ export function createPadStore(deps: PadStoreDeps) {
   const namespaceAddresses = computed(() => queryTargets.value.flatMap((target) => target.palette.map((item) => item.address)))
   const noPad = computed(() => adopted.value === null && listedActive.value === null)
 
+  // 選択の候補をターゲットの VALS から取る(D-179)。パレットはアドレスで引けるようにターゲットの一覧が変わるたびに 1 回だけ並べ直す
+  // (全ターゲットの候補は 26 万件まで届きうるので、選択を描くたびに走査しない)
+  const paletteByAddress = computed(() => {
+    const index = new Map<string, OscQueryTargetView['palette'][number][]>()
+    for (const target of queryTargets.value) {
+      for (const item of target.palette) index.set(item.address, [...(index.get(item.address) ?? []), item])
+    }
+    return index
+  })
+  /** 画面に出す操作。ターゲットの候補を取る選択なら、そのアドレスの引数(0 始まり)の今の VALS を候補に足す(ブリッジの検証と同じ関数) */
+  const withQueryOptions = <C extends PadControl>(control: C, address: string, argIndex: number): C => {
+    if (control.kind !== 'select' || control.optionsFromTarget !== true) return control
+    return withTargetOptions(control, targetVals(paletteByAddress.value.get(address) ?? [], address, argIndex))
+  }
+
   // 名前空間から拾った行のキーは、ターゲットの一覧が変わるまで表のアドレスごとに覚える(全ターゲットの候補は 26 万件まで届きうるので、
   // マスの値が変わって表を描き直すたびに走査しない)
   const namespaceRowCache = new Map<string, { from: readonly string[]; keys: string[] }>()
@@ -551,6 +569,7 @@ export function createPadStore(deps: PadStoreDeps) {
     destinationTargets,
     syncChoices,
     holder,
+    withQueryOptions,
 
     dispose() {
       ticking = false

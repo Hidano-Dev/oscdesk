@@ -93,7 +93,9 @@ const controlShapes = {
   // T: T / F の型タグで送る。i: 0 / 1 で送る(D-017 の形)
   toggle: { kind: z.literal('toggle'), type: z.enum(['T', 'i']) },
   slider: { kind: z.literal('slider'), type: z.enum(['i', 'f']), min: z.number().finite(), max: z.number().finite(), step: z.number().finite().positive().optional() },
-  select: { kind: z.literal('select'), type: z.enum(['i', 'f', 's']), options: z.array(OptionSchema).min(1).max(PAD_DOCUMENT.MAX_OPTIONS) },
+  // optionsFromTarget: 候補をターゲットの OSCQuery の RANGE.VALS から実行時に足す(D-179。options は先頭に置く固定の候補で、
+  // この印があれば空でもよい。印が無ければ 1 つ以上要る。意味検証の collectControlIssues で見る)
+  select: { kind: z.literal('select'), type: z.enum(['i', 'f', 's']), options: z.array(OptionSchema).max(PAD_DOCUMENT.MAX_OPTIONS), optionsFromTarget: z.boolean().optional() },
   // 範囲の片側だけも書ける(OSCQuery の RANGE は MIN だけ・MAX だけもある)
   number: { kind: z.literal('number'), type: z.enum(['i', 'f']), min: z.number().finite().optional(), max: z.number().finite().optional(), step: z.number().finite().positive().optional() },
   text: { kind: z.literal('text'), type: z.literal('s'), maxLength: z.number().int().min(1).max(PAD_DOCUMENT.MAX_STRING_CHARS).optional() },
@@ -247,7 +249,7 @@ export type PadTableWidget = Extract<PadWidget, { kind: 'table' }>
 /** 1 つのアドレスへ値を送る部品(トグル・スライダー・選択・数値と文字の入力・色) */
 export type PadValueWidget = Extract<PadWidget, { kind: PadValueKind }>
 /** 値を持つ操作(値を持つ部品・組み合わせの引数・表の欄)の、種類ごとの欄だけ */
-export type PadControl = Pick<PadValueWidget, 'kind' | 'type'> & Partial<Record<'min' | 'max' | 'step' | 'maxLength', number>> & { options?: PadOption[] }
+export type PadControl = Pick<PadValueWidget, 'kind' | 'type'> & Partial<Record<'min' | 'max' | 'step' | 'maxLength', number>> & { options?: PadOption[]; optionsFromTarget?: boolean | undefined }
 
 /** 値を保持する部品か(ボタンは決まった値を送るだけで保持しない。表は行と欄ごとに保持する) */
 export function isHoldingWidget(widget: PadWidget): widget is PadValueWidget | PadCompositeWidget | PadTableWidget {
@@ -283,6 +285,8 @@ export function collectControlIssues(control: PadControl, path: (string | number
     if (step !== undefined && type === 'i' && !Number.isInteger(step)) issues.push({ path: [...path, 'step'], message: 'step of an i control must be an integer' })
   }
   if (control.kind === 'select') {
+    // 候補の無い選択は選べるものが無い。ターゲットの VALS から取る印があれば、固定の候補は無くてよい(D-179)
+    if ((control.options ?? []).length === 0 && control.optionsFromTarget !== true) issues.push({ path: [...path, 'options'], message: 'select needs at least one option unless optionsFromTarget is true' })
     const seen = new Set<string>()
     ;(control.options ?? []).forEach((option, index) => {
       const here = [...path, 'options', index, 'value']

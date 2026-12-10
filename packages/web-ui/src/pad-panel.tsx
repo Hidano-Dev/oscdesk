@@ -215,7 +215,7 @@ function ValueView({ pad, widget }: { pad: PadStore; widget: PadValueWidget }) {
   if (widget.kind === 'color') return <ColorView pad={pad} widget={widget} values={values} disabled={disabled} />
   return (
     <>
-      <ControlView control={widget} binding={widgetBinding(pad, widget, values?.[0] ?? null, disabled)} label={widget.label} />
+      <ControlView control={pad.withQueryOptions(widget, widget.address, 0)} binding={widgetBinding(pad, widget, values?.[0] ?? null, disabled)} label={widget.label} />
       {widget.readOnly === true && <span class="caption">表示だけ(読むだけのアドレス)</span>}
     </>
   )
@@ -260,7 +260,8 @@ function CompositeView({ pad, widget }: { pad: PadStore; widget: PadCompositeWid
   const values = pad.channelOf(widget.id).shown.value
   const disabled = !pad.connected.value || widget.readOnly === true || pad.widgetLockLabel(widget.id) !== null
   // 値がまだ無い引数は既定の値で埋める(組み合わせの型は全引数を 1 つのメッセージで送る)
-  const base = (): Scalar[] => widget.fields.map((field, index) => values?.[index] ?? defaultControlValue(field))
+  // ターゲットの候補を取る引数は、今の VALS を足した候補の先頭を既定にする(固定の候補が空でも送れる値にする。D-179)
+  const base = (): Scalar[] => widget.fields.map((field, index) => values?.[index] ?? defaultControlValue(pad.withQueryOptions(field, widget.address, index)))
   // 引数の入力欄のどれかがフォーカス中なら、組み合わせの部品の操作を終えない
   const editingFields = useRef(new Set<number>())
   return (
@@ -271,7 +272,7 @@ function CompositeView({ pad, widget }: { pad: PadStore; widget: PadCompositeWid
         return (
           <ControlView
             key={field.id}
-            control={field}
+            control={pad.withQueryOptions(field, widget.address, index)}
             label={field.label}
             binding={{
               ...binding,
@@ -378,7 +379,7 @@ function TableRowView({ pad, table, rowKey, label, style }: { pad: PadStore; tab
           warn: (text) => pad.warn(text, 'error'),
         }
         // 欄の見出しが表示名を持つので、マスごとの表示名は出さない
-        return <div key={column.id} class="s-cell" data-column={column.id}><ControlView control={column} binding={binding} label="" /></div>
+        return <div key={column.id} class="s-cell" data-column={column.id}><ControlView control={pad.withQueryOptions(column, `${table.address}/${rowKey}/${column.address}`, 0)} binding={binding} label="" /></div>
       })}
       {(rowActions.length > 0 || ui) && (
         <span class="s-inline">

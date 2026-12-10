@@ -121,6 +121,17 @@
       "pad": { "format": "oscdesk-pad", "version": 2, "rows": 1, "columns": 1, "widgets": [{ "id": "w1", "kind": "select", "row": 0, "column": 0, "label": "", "address": "/x", "type": "s", "options": [{ "value": "a\u0000b" }] }] }
     },
     {
+      "name": "accept-select-options-from-target",
+      "valid": true,
+      "note": "候補をターゲットの OSCQuery の VALS から取る選択(D-179)。印があれば固定の候補は空でよい。組み合わせの引数と表の欄にも付けられる",
+      "pad": { "format": "oscdesk-pad", "version": 2, "rows": 3, "columns": 2, "widgets": [
+        { "id": "mic", "kind": "select", "row": 0, "column": 0, "label": "Mic", "address": "/lipsync/mic", "type": "s", "options": [], "optionsFromTarget": true },
+        { "id": "seg", "kind": "select", "row": 0, "column": 1, "label": "Segment", "address": "/motion/segment", "type": "s", "options": [{ "value": "none", "label": "なし" }], "optionsFromTarget": true },
+        { "id": "pair", "kind": "composite", "row": 1, "column": 0, "label": "Pair", "address": "/pair", "fields": [{ "id": "a", "label": "A", "kind": "select", "type": "i", "options": [], "optionsFromTarget": true }] },
+        { "id": "members", "kind": "table", "row": 2, "column": 0, "columnSpan": 2, "label": "Members", "address": "/vp/member", "rows": { "source": "target" }, "columns": [{ "id": "lip", "label": "Lip", "address": "lip", "kind": "select", "type": "s", "options": [], "optionsFromTarget": true }] }
+      ] }
+    },
+    {
       "name": "reject-select-without-options",
       "valid": false,
       "pad": { "format": "oscdesk-pad", "version": 2, "rows": 1, "columns": 1, "widgets": [{ "id": "w1", "kind": "select", "row": 0, "column": 0, "label": "", "address": "/x", "type": "s", "options": [] }] }

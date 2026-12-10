@@ -6,15 +6,19 @@ import {
   isHoldingWidget,
   padTargetRowKeys,
   padTargetRows,
+  targetVals,
+  withTargetOptions,
   type OscArg,
   type PadArg,
   type PadCompositeWidget,
+  type PadControl,
   type PadDocument,
   type PadField,
   type PadTableColumn,
   type PadTableWidget,
   type PadValue,
   type PadValueWidget,
+  type TargetPaletteEntry,
 } from '@oscdesk/shared'
 
 // パッドの保持値(D-169)。サーフェス定義のパラメータに代わって、パッドの値を持つ部品(表は行と欄)を保持値の単位にする。
@@ -32,7 +36,15 @@ type Control = Pick<PadValueWidget | PadField | PadTableColumn, 'kind' | 'type'>
   max?: number | undefined
   maxLength?: number | undefined
   options?: readonly { value: number | string }[] | undefined
+  optionsFromTarget?: boolean | undefined
 }
+
+/**
+ * 選択の候補に足すターゲットの VALS(D-179)。引数の位置(0 始まり)ごとに引く。渡さなければ(保持値の採用・再送・エコーの照合)、
+ * ターゲットの候補を取る選択は候補への所属を問わない。ターゲットの名前空間は保管しないので、起動直後・ターゲットが落ちている間に
+ * 保持値を候補に無いとして捨てない(利用者の選択を失わない)
+ */
+type TargetValsAt = (argIndex: number) => readonly (number | string | boolean)[]
 
 export type ArgsResult = { ok: true; args: OscArg[] } | { ok: false; reason: string }
 
@@ -110,7 +122,7 @@ export function padArgsToOsc(args: readonly PadArg[]): ArgsResult {
 }
 
 /** 1 つの値を、値を持つ操作の型と値域で 1 つの OSC の引数にする(組み合わせの型の引数・表の欄と、色以外の部品) */
-function scalarArg(control: Control, value: PadValue): OscArg | string {
+function scalarArg(control: Control, value: PadValue, vals?: readonly (number | string | boolean)[]): OscArg | string {
   const label = control.kind
   switch (control.kind) {
     case 'toggle':
@@ -126,8 +138,10 @@ function scalarArg(control: Control, value: PadValue): OscArg | string {
       return { type: control.type as 'i' | 'f', value }
     }
     case 'select': {
-      const options = control.options ?? []
-      if (!options.some(option => option.value === value)) return 'not-an-option'
+      // ターゲットの候補を取る選択は、操作のときだけ今の VALS を足した候補で確かめる(vals が無ければ所属を問わない)
+      const fromTarget = control.optionsFromTarget === true
+      const options = fromTarget && vals !== undefined ? withTargetOptions(control as PadControl, vals).options ?? [] : control.options ?? []
+      if ((!fromTarget || vals !== undefined) && !options.some(option => option.value === value)) return 'not-an-option'
       if (control.type === 's') return typeof value === 'string' ? { type: 's', value } : 'type-mismatch: select expects a string'
       if (typeof value !== 'number') return 'type-mismatch: select expects a number'
       return { type: control.type as 'i' | 'f', value }
@@ -142,12 +156,12 @@ function scalarArg(control: Control, value: PadValue): OscArg | string {
 }
 
 /** 値を持つ部品・組み合わせの型の値を OSC の引数にする(型と値域を確かめる) */
-export function holderArgs(widget: ValueHolder, value: PadValue): ArgsResult {
+export function holderArgs(widget: ValueHolder, value: PadValue, valsAt?: TargetValsAt): ArgsResult {
   if (widget.kind === 'composite') {
     if (!Array.isArray(value) || value.length !== widget.fields.length) return { ok: false, reason: `type-mismatch: ${widget.id} expects ${String(widget.fields.length)} values` }
     const args: OscArg[] = []
     for (const [index, field] of widget.fields.entries()) {
-      const arg = scalarArg(field, value[index]!)
+      const arg = scalarArg(field, value[index]!, valsAt?.(index))
       if (typeof arg === 'string') return { ok: false, reason: `${arg} (${widget.id}.${field.id})` }
       args.push(arg)
     }
@@ -162,14 +176,14 @@ export function holderArgs(widget: ValueHolder, value: PadValue): ArgsResult {
     return { ok: true, args: (value as number[]).map(part => ({ type: 'f' as const, value: part })) }
   }
   if (Array.isArray(value)) return { ok: false, reason: `type-mismatch: ${widget.id} expects a single value` }
-  const arg = scalarArg(widget, value)
+  const arg = scalarArg(widget, value, valsAt?.(0))
   return typeof arg === 'string' ? { ok: false, reason: `${arg} (${widget.id})` } : { ok: true, args: [arg] }
 }
 
 /** 表の欄の値を OSC の引数にする */
-export function columnArgs(column: PadTableColumn, value: PadValue): ArgsResult {
+export function columnArgs(column: PadTableColumn, value: PadValue, valsAt?: TargetValsAt): ArgsResult {
   if (Array.isArray(value)) return { ok: false, reason: `type-mismatch: ${column.id} expects a single value` }
-  const arg = scalarArg(column, value)
+  const arg = scalarArg(column, value, valsAt?.(0))
   return typeof arg === 'string' ? { ok: false, reason: `${arg} (${column.id})` } : { ok: true, args: [arg] }
 }
 
@@ -201,7 +215,8 @@ function scalarValue(control: Control, arg: OscArg | undefined): PadValue | unde
       const option = (control.options ?? []).find(candidate => arg.type === 'f' && typeof candidate.value === 'number'
         ? Math.fround(candidate.value) === Math.fround(received as number)
         : candidate.value === received)
-      return option?.value
+      // ターゲットの候補を取る選択は、固定の候補に無い値も型が合えばそのまま読む(候補は実行時に変わる。D-179)
+      return option?.value ?? (control.optionsFromTarget === true ? received : undefined)
     }
     case 'text':
       return arg.type === 's' ? arg.value : undefined
@@ -303,7 +318,12 @@ export interface PadValues {
   lockWidgetsOf(widgetId: string): string[]
 }
 
-export function createPadValues(): PadValues {
+export function createPadValues(deps: {
+  /** OSCQuery のパレット(見つけたターゲットすべて)。選択の候補をターゲットの VALS から取るのに使う(D-179) */
+  targetPalette?: () => Iterable<TargetPaletteEntry>
+} = {}): PadValues {
+  // 操作のときに、そのアドレスの引数の VALS を引く(ターゲットが無ければ空の候補で確かめる)
+  const valsAt = (address: string): TargetValsAt => (argIndex) => targetVals(deps.targetPalette?.() ?? [], address, argIndex)
   let pad: PadDocument | null = null
   // アドレス → 値を持つ部品(持ち主)と、同じアドレスの部品(持ち主を含む。表示だけの部品も載せる)
   let owners = new Map<string, ValueHolder>()
@@ -396,10 +416,10 @@ export function createPadValues(): PadValues {
       if (widget === undefined) return { ok: false, reason: widgetsById.has(widgetId) ? `not-a-value-widget: ${widgetId}` : `unknown-widget: ${widgetId}` }
       if (widget.readOnly === true) return { ok: false, reason: `read-only: ${widgetId}` }
       // 操作した部品の値域で確かめてから、持ち主の型で送る(同じアドレスの型を 1 つに揃える)
-      const own = holderArgs(widget, value)
+      const own = holderArgs(widget, value, valsAt(widget.address))
       if (!own.ok) return own
       const owner = owners.get(widget.address)!
-      const sent = owner === widget ? own : holderArgs(owner, value)
+      const sent = owner === widget ? own : holderArgs(owner, value, valsAt(widget.address))
       if (!sent.ok) return { ok: false, reason: `owner-mismatch: ${owner.id} ${sent.reason}` }
       const address = widget.address
       return {
@@ -418,7 +438,7 @@ export function createPadValues(): PadValues {
       const column = table.columns.find(candidate => candidate.id === columnId)
       if (column === undefined) return { ok: false, reason: `unknown-column: ${widgetId}.${columnId}` }
       if (!knownRow(table, key)) return { ok: false, reason: `unknown-row: ${widgetId}[${key}]` }
-      const converted = columnArgs(column, value)
+      const converted = columnArgs(column, value, valsAt(cellAddress(table, key, column.address)))
       if (!converted.ok) return converted
       const id = cellId(widgetId, key, columnId)
       // ターゲットが持つ行のキーは外から来るので、持てる数を超えたら新しい行を断る(保持値と保存が際限なく膨らまないように)

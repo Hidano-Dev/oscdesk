@@ -286,3 +286,50 @@ describe('pad held values (D-169)', () => {
       .toEqual({ ok: true, args: [{ type: 'f', value: 0.1 }] })
   })
 })
+
+describe('select options from the target VALS (D-179)', () => {
+  const MIC = { id: 'mic', kind: 'select', row: 0, column: 0, label: 'Mic', address: '/lip/mic', type: 's', options: [{ value: 'none' }], optionsFromTarget: true }
+  const PAIR = { id: 'pair', kind: 'composite', row: 0, column: 1, label: 'Pair', address: '/pair', fields: [{ id: 'a', kind: 'number', label: 'a', type: 'i' }, { id: 'b', kind: 'select', label: 'b', type: 'i', options: [], optionsFromTarget: true }] }
+  const MEMBERS = {
+    id: 'members', kind: 'table', row: 1, column: 0, label: 'Members', address: '/member',
+    rows: { source: 'target' }, columns: [{ id: 'seg', kind: 'select', label: 'Seg', address: 'segment', type: 's', options: [], optionsFromTarget: true }],
+  }
+  const document = pad([MIC, PAIR, MEMBERS])
+  const range = (...vals: (number | string | boolean)[][]) => vals.map(values => ({ min: null, max: null, vals: values }))
+
+  it('accepts a value from the current VALS of any target and refuses one that no target offers', () => {
+    let palette = [{ address: '/lip/mic', range: range(['usb']) }, { address: '/lip/mic', range: range(['line']) }]
+    const values = createPadValues({ targetPalette: () => palette })
+    values.adopt(document, { widgets: [], rows: [] })
+    expect(commit(values.set('mic', 'none'))).toMatchObject({ args: [{ type: 's', value: 'none' }] })
+    expect(commit(values.set('mic', 'line'))).toMatchObject({ args: [{ type: 's', value: 'line' }] })
+    expect(values.set('mic', 'bt')).toEqual({ ok: false, reason: 'not-an-option (mic)' })
+    // ターゲットが VALS を変えると、編集し直さずに新しい候補を送れる
+    palette = [{ address: '/lip/mic', range: range(['bt']) }]
+    expect(commit(values.set('mic', 'bt'))).toMatchObject({ args: [{ type: 's', value: 'bt' }] })
+    expect(values.set('mic', 'usb')).toEqual({ ok: false, reason: 'not-an-option (mic)' })
+  })
+
+  it('reads the VALS by argument position for a composite, and by the cell address for a table column', () => {
+    const palette = [{ address: '/pair', range: [null, { min: null, max: null, vals: [7, 8] }] }, { address: '/member/m01/segment', range: range(['walk']) }]
+    const values = createPadValues({ targetPalette: () => palette })
+    values.adopt(document, { widgets: [], rows: [] })
+    expect(commit(values.set('pair', [1, 8]))).toMatchObject({ args: [{ type: 'i', value: 1 }, { type: 'i', value: 8 }] })
+    expect(values.set('pair', [1, 9])).toEqual({ ok: false, reason: 'not-an-option (pair.b)' })
+    expect(commit(values.setCell('members', 'm01', 'seg', 'walk'))).toMatchObject({ address: '/member/m01/segment' })
+    expect(values.setCell('members', 'm02', 'seg', 'walk')).toEqual({ ok: false, reason: 'not-an-option (seg)' })
+  })
+
+  it('keeps and resends a held value that the targets no longer offer, and reads its echo', () => {
+    const values = createPadValues({ targetPalette: () => [] })
+    // 起動直後(ターゲットの名前空間をまだ読んでいない)に保存した値を捨てない
+    expect(values.adopt(document, { widgets: [{ widget: 'mic', address: '/lip/mic', value: 'usb' }], rows: [{ widget: 'members', key: 'm01', column: 'seg', address: '/member/m01/segment', value: 'walk' }] })).toBe(0)
+    expect(values.resendMessages()).toEqual([
+      { address: '/lip/mic', args: [{ type: 's', value: 'usb' }] },
+      { address: '/member/m01/segment', args: [{ type: 's', value: 'walk' }] },
+    ])
+    expect(values.echo('/lip/mic', [{ type: 's', value: 'line' }])).toMatchObject({ widgets: [{ widget: 'mic', value: 'line' }], checked: [{ unit: 'mic', mismatch: true }] })
+    // 型の合わない値は保持値に入れない
+    expect(values.adopt(document, { widgets: [{ widget: 'mic', address: '/lip/mic', value: 3 }], rows: [] })).toBe(1)
+  })
+})
