@@ -319,10 +319,72 @@ describe('column defaults while editing (HID-557)', () => {
     expect(refusal(withDefault, { op: 'pasteSettings', widget: 'mb', settings: pasted })).toContain('default is out of range')
   })
 
-  it('keeps a default that still fits and drops one an edit made stale, instead of refusing the edit', () => {
+  it('keeps a default that still fits and drops one a structural edit made stale, instead of refusing the edit', () => {
     expect(column(edit(withDefault, { op: 'setRange', widget: 'mb', part: { column: 'port' }, min: '1', max: '9000' })).default).toBe(7000)
-    const narrowed = edit(withDefault, { op: 'setRange', widget: 'mb', part: { column: 'port' }, min: '1', max: '10' })
-    expect(column(narrowed)).toMatchObject({ max: 10 })
-    expect(column(narrowed)).not.toHaveProperty('default')
+    const select: PadDocument = { ...withDefault, widgets: [{ ...withDefault.widgets[0]!, columns: [{ id: 'kind', kind: 'select', label: '', address: 'kind', type: 's', options: [{ value: 'a' }, { value: '1' }], default: 'a', resend: true }] } as PadWidget] }
+    const retyped = edit(select, { op: 'setValueType', widget: 'mb', part: { column: 'kind' }, type: 'i' })
+    expect(column(retyped)).toMatchObject({ type: 'i', options: [{ value: 1 }] })
+    expect(column(retyped)).not.toHaveProperty('default')
+  })
+
+  it('refuses a range or option keystroke that would make the default stale instead of dropping it (HID-561)', () => {
+    // 最大を 70000 にしようと 7 を打った途中の 1 打で初めの値を消さない
+    expect(refusal(withDefault, { op: 'setRange', widget: 'mb', part: { column: 'port' }, min: '1', max: '7' })).toBe('欄 port の初めの値(7000)が合わなくなります。先に初めの値を直すか外してください')
+    expect(column(edit(withDefault, { op: 'setRange', widget: 'mb', part: { column: 'port' }, min: '1', max: '70000' })).default).toBe(7000)
+    const select: PadDocument = { ...withDefault, widgets: [{ ...withDefault.widgets[0]!, columns: [{ id: 'kind', kind: 'select', label: '', address: 'kind', type: 's', options: [{ value: 'a' }, { value: 'b' }], default: 'a', resend: true }] } as PadWidget] }
+    expect(refusal(select, { op: 'setOption', widget: 'mb', part: { column: 'kind' }, index: 0, raw: 'ab' })).toContain('欄 kind の初めの値(a)が合わなくなります')
+    expect(column(edit(select, { op: 'setOption', widget: 'mb', part: { column: 'kind' }, index: 1, raw: 'c' })).default).toBe('a')
+  })
+})
+
+describe('column defaults and sendValues from the Inspector (HID-561)', () => {
+  const tableWith = (columns: unknown[], actions?: unknown[]): PadDocument => ({
+    format: 'oscdesk-pad', version: 2, rows: 1, columns: 1,
+    widgets: [{
+      id: 'mb', kind: 'table', row: 0, column: 0, label: '', address: '/mb', rows: { source: 'ui', keys: [] },
+      columns, ...(actions === undefined ? {} : { actions }),
+    } as PadWidget],
+  })
+  const table = (pad: PadDocument) => pad.widgets[0] as Extract<PadWidget, { kind: 'table' }>
+  const pad = tableWith([
+    { id: 'on', kind: 'toggle', label: '', address: 'on', type: 'T', resend: true },
+    { id: 'port', kind: 'number', label: '', address: 'port', type: 'i', min: 1, max: 65535, resend: true },
+    { id: 'gain', kind: 'slider', label: '', address: 'gain', type: 'f', min: 0, max: 1, resend: true },
+    { id: 'kind', kind: 'select', label: '', address: 'kind', type: 's', options: [{ value: 'a' }, { value: 'b' }], resend: true },
+    { id: 'ip', kind: 'text', label: '', address: 'ip', type: 's', maxLength: 15, resend: true },
+  ], [{ id: 'act1', label: '', scope: 'row', address: 'update', args: [] }])
+
+  it('reads the typed text as the column type and stores the default', () => {
+    const edited = edit(pad,
+      { op: 'setColumnDefault', widget: 'mb', column: 'on', raw: 'true' },
+      { op: 'setColumnDefault', widget: 'mb', column: 'port', raw: ' 7000 ' },
+      { op: 'setColumnDefault', widget: 'mb', column: 'gain', raw: '0.5' },
+      { op: 'setColumnDefault', widget: 'mb', column: 'kind', raw: 'b' },
+      { op: 'setColumnDefault', widget: 'mb', column: 'ip', raw: '127.0.0.1' })
+    expect(table(edited).columns.map(column => column.default)).toEqual([true, 7000, 0.5, 'b', '127.0.0.1'])
+    expect(table(edit(edited, { op: 'setColumnDefault', widget: 'mb', column: 'on', raw: 'false' })).columns[0]!.default).toBe(false)
+  })
+
+  it('removes the default with null', () => {
+    const edited = edit(pad, { op: 'setColumnDefault', widget: 'mb', column: 'port', raw: '7000' }, { op: 'setColumnDefault', widget: 'mb', column: 'port', raw: null })
+    expect(table(edited).columns[1]).not.toHaveProperty('default')
+  })
+
+  it('refuses a default that does not fit the column', () => {
+    expect(refusal(pad, { op: 'setColumnDefault', widget: 'mb', column: 'on', raw: 'yes' })).toContain('true か false')
+    expect(refusal(pad, { op: 'setColumnDefault', widget: 'mb', column: 'port', raw: '1.5' })).toBe('整数を入力してください')
+    expect(refusal(pad, { op: 'setColumnDefault', widget: 'mb', column: 'port', raw: '0' })).toContain('範囲(1〜65535)の外')
+    expect(refusal(pad, { op: 'setColumnDefault', widget: 'mb', column: 'gain', raw: '2' })).toContain('範囲(0〜1)の外')
+    expect(refusal(pad, { op: 'setColumnDefault', widget: 'mb', column: 'kind', raw: 'c' })).toContain('候補のどれか')
+    expect(refusal(pad, { op: 'setColumnDefault', widget: 'mb', column: 'ip', raw: '1234567890123456' })).toContain('15 文字まで')
+    expect(refusal(pad, { op: 'setColumnDefault', widget: 'mb', column: 'nope', raw: '1' })).toBe('欄 nope がありません')
+  })
+
+  it('switches sendValues on an action and omits it when off', () => {
+    const on = edit(pad, { op: 'setActionSendValues', widget: 'mb', action: 'act1', sendValues: true })
+    expect(table(on).actions![0]).toMatchObject({ sendValues: true })
+    const off = edit(on, { op: 'setActionSendValues', widget: 'mb', action: 'act1', sendValues: false })
+    expect(table(off).actions![0]).not.toHaveProperty('sendValues')
+    expect(refusal(pad, { op: 'setActionSendValues', widget: 'mb', action: 'nope', sendValues: true })).toBe('アクション nope がありません')
   })
 })

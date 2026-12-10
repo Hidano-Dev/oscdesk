@@ -9,6 +9,7 @@ import {
   type PadArg,
   type PadControl,
   type PadDocumentEditPart,
+  type PadTableColumn,
   type PadTableWidget,
   type PadWidget,
   type PadWidgetKind,
@@ -442,6 +443,7 @@ function TableSettings({ edit, table }: { edit: PadEditStore; table: PadTableWid
               <Row name="送り直す">
                 <Check label="自動の再送と手動の同期で送る" checked={column.resend} disabled={edit.formLocked.value} onChange={(resend) => edit.edit({ op: 'setResend', widget: table.id, part, resend })} />
               </Row>
+              <ColumnDefault edit={edit} table={table.id} column={column} />
               {column.kind === 'toggle' && (
                 <Row name="一括">
                   <Check label="全行の一括トグルを出す" checked={column.bulk === true} disabled={edit.formLocked.value} onChange={(bulk) => edit.edit({ op: 'setColumnBulk', widget: table.id, column: column.id, bulk })} />
@@ -473,6 +475,9 @@ function TableSettings({ edit, table }: { edit: PadEditStore; table: PadTableWid
                 <TextField edit={edit} errorKey={fieldKeyOf('setAddress', table.id, partKeyOf(part))} initial={action.address} label={`アクション ${action.id} のアドレス`} onInput={(text) => edit.editField({ op: 'setAddress', widget: table.id, part, address: text })} />
               </Row>
               <ArgsEditor edit={edit} widget={table.id} part={part} args={action.args} />
+              <Row name="値を送る">
+                <Check label="保持値を送ってからトリガ" checked={action.sendValues === true} disabled={edit.formLocked.value} onChange={(sendValues) => edit.edit({ op: 'setActionSendValues', widget: table.id, action: action.id, sendValues })} />
+              </Row>
             </div>
           )
         })}
@@ -485,6 +490,45 @@ function TableSettings({ edit, table }: { edit: PadEditStore; table: PadTableWid
   )
 }
 
+/**
+ * 欄の初めの値(HID-557・HID-561)。トグルと選択は選ぶ欄、数・文字は打つ欄で、空にすると外す(文字の欄の空文字は初めの値にできない)。
+ * 型と値域に合うかはブリッジが見る。選ぶ欄も入力欄の命令(editField)で送る: 構造の命令(edit)で送ると、答えを待つ間もほかの欄に
+ * 打てて(入力欄の命令なので formLocked にならない)、答えで欄を作り直すときに打っていた文字を消してしまう
+ */
+function ColumnDefault({ edit, table, column }: { edit: PadEditStore; table: string; column: PadTableColumn }) {
+  const key = fieldKeyOf('setColumnDefault', table, partKeyOf({ column: column.id }))
+  const send = (raw: string | null) => edit.editField({ op: 'setColumnDefault', widget: table, column: column.id, raw })
+  if (column.kind === 'toggle' || column.kind === 'select') {
+    // 選ぶ欄の値は添字にする(候補の値そのものを使うと、「なし」の値と同じ文字列の候補を区別できない)
+    const raws = column.kind === 'toggle'
+      ? [{ raw: 'true', label: 'オン', value: true as boolean | number | string }, { raw: 'false', label: 'オフ', value: false as boolean | number | string }]
+      : column.options.map(option => ({ raw: editText(option.value), label: option.label ?? editText(option.value), value: option.value as boolean | number | string }))
+    const index = raws.findIndex(choice => choice.value === column.default)
+    const drawn = index < 0 ? '' : String(index)
+    const error = edit.fieldErrors.value.get(key)
+    return (
+      <Row name="初めの値">
+        <span class="field">
+          <select aria-label={`欄 ${column.id} の初めの値`} value={drawn} disabled={edit.formLocked.value} aria-invalid={error !== undefined} onChange={(event) => {
+            const picked = pickAndRevert(event.currentTarget, drawn)
+            send(picked === '' ? null : raws[Number(picked)]!.raw)
+          }}>
+            <option value="">なし</option>
+            {raws.map((choice, at) => <option key={at} value={String(at)}>{choice.label}</option>)}
+          </select>
+          {error !== undefined && <span class="caption negative field-error">{error}</span>}
+        </span>
+      </Row>
+    )
+  }
+  const initial = column.default === undefined ? '' : editText(column.default as number | string)
+  return (
+    <Row name="初めの値">
+      <TextField edit={edit} errorKey={key} initial={initial} label={`欄 ${column.id} の初めの値`} placeholder="なし(行を足すときに送らない)"
+        onInput={(text) => send(text === '' ? null : text)} />
+    </Row>
+  )
+}
 
 /** 選択欄で選んだ値を返し、DOM の値は描いた値へ一旦戻す(断られた・応答待ちで受けなかったときに選んだ値を欄に残さない) */
 export function pickAndRevert(select: HTMLSelectElement, drawn: string): string {

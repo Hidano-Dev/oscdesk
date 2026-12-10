@@ -97,9 +97,13 @@ export const PadDocumentEditSchema = z.discriminatedUnion('op', [
   strictObject({ op: z.literal('removeColumn'), ...widget, column: RefSchema }),
   strictObject({ op: z.literal('moveColumn'), ...widget, column: RefSchema, delta: DeltaSchema }),
   strictObject({ op: z.literal('setColumnBulk'), ...widget, column: RefSchema, bulk: z.boolean() }),
+  // 欄の初めの値(HID-557・HID-561)。raw は入力欄の文字列のまま(トグルは true / false)、null で外す。欄の型と値域に合うかは規則が見る
+  strictObject({ op: z.literal('setColumnDefault'), ...widget, column: RefSchema, raw: TextSchema.nullable() }),
   strictObject({ op: z.literal('addAction'), ...widget, scope: z.enum(['row', 'all']) }),
   strictObject({ op: z.literal('removeAction'), ...widget, action: RefSchema }),
   strictObject({ op: z.literal('setActionScope'), ...widget, action: RefSchema, scope: z.enum(['row', 'all']) }),
+  // 決まった値の前に、範囲の行の保持値を送るか(HID-557 の sendValues。HID-561)。false で外す
+  strictObject({ op: z.literal('setActionSendValues'), ...widget, action: RefSchema, sendValues: z.boolean() }),
   // 格子の大きさ。はみ出す部品があれば黙って消さずに断る
   strictObject({ op: z.literal('resize'), rows: IndexSchema, columns: IndexSchema }),
 ])
