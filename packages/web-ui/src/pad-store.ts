@@ -516,11 +516,21 @@ export function createPadStore(deps: PadStoreDeps) {
     namespaceRowCache.set(table.address, { from: addresses, keys })
     return keys
   }
-  const rowsOf = (table: PadTableWidget): TableRow[] => tableRows(
-    table,
-    heldRowKeys.value.get(table.id) ?? [],
-    table.rows.source === 'target' ? namespaceRowKeys(table) : [],
-  )
+  // ノードの説明(DESCRIPTION)。ターゲットが持つ行の表示名に使う(D-179)。行のノードはふつう書けない入れ物なのでパレットに
+  // 載らず、ブリッジが descriptions で運ぶ。行のノード自体が書ける項目なら項目の description。複数のターゲットにあれば先のもの
+  const nodeDescriptions = computed(() => {
+    const map = new Map<string, string>()
+    for (const target of queryTargets.value) {
+      for (const entry of target.descriptions ?? []) if (!map.has(entry.address)) map.set(entry.address, entry.description)
+      for (const item of target.palette) if (item.description !== null && item.description !== '' && !map.has(item.address)) map.set(item.address, item.description)
+    }
+    return map
+  })
+  const rowsOf = (table: PadTableWidget): TableRow[] => {
+    if (table.rows.source !== 'target') return tableRows(table, heldRowKeys.value.get(table.id) ?? [], [])
+    const descriptions = nodeDescriptions.value
+    return tableRows(table, heldRowKeys.value.get(table.id) ?? [], namespaceRowKeys(table), (address) => descriptions.get(address))
+  }
 
   /** 手動の同期の行き先(全宛先・今の宛先ごと・OSCQuery で見つけたターゲットごと) */
   const syncChoices = computed<SyncChoice[]>(() => {

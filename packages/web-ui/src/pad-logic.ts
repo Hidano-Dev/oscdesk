@@ -217,10 +217,19 @@ export function targetRowKeys(table: Pick<PadTableWidget, 'address'>, addresses:
   return padTargetRowKeys(table.address, addresses)
 }
 
-/** 表に出す行。UI で管理する行は文書の一覧、ターゲットが持つ行は保持値にある行と名前空間から拾った行(先に保持値の順) */
-export function tableRows(table: PadTableWidget, heldKeys: readonly string[], namespaceKeys: readonly string[]): TableRow[] {
+/**
+ * 表に出す行。UI で管理する行は文書の一覧、ターゲットが持つ行は保持値にある行と名前空間から拾った行(先に保持値の順)。
+ * ターゲットが持つ行の表示名は、行のノード(<表のアドレス>/<キー>)の OSCQuery の DESCRIPTION(describe が返すもの)で、
+ * 無ければキー(行のキーは ASCII に限るので、日本語の名前は DESCRIPTION でしか出せない。D-164・D-179)
+ */
+export function tableRows(
+  table: PadTableWidget,
+  heldKeys: readonly string[],
+  namespaceKeys: readonly string[],
+  describe: (address: string) => string | undefined = () => undefined,
+): TableRow[] {
   if (table.rows.source === 'ui') return table.rows.keys.map((row) => ({ key: row.key, label: row.label === '' ? row.key : row.label }))
-  return padTargetRows(heldKeys, namespaceKeys).map((key) => ({ key, label: key }))
+  return padTargetRows(heldKeys, namespaceKeys).map((key) => ({ key, label: describe(`${table.address}/${key}`) ?? key }))
 }
 
 /** 一括トグル(全行を同じ値にする)の見せ方。全行がオンならオン、それ以外はオフで、混在なら注記を出す(D-094) */
