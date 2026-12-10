@@ -336,11 +336,11 @@ export interface PadValues {
 }
 
 export function createPadValues(deps: {
-  /** OSCQuery のパレット(見つけたターゲットすべて)。選択の候補をターゲットの VALS から取るのに使う(D-179) */
-  targetPalette?: () => Iterable<TargetPaletteEntry>
+  /** そのアドレスの OSCQuery のパレットの項目(見つけたターゲットすべて)。選択の候補をターゲットの VALS から取るのに使う(D-179) */
+  targetPalette?: (address: string) => Iterable<TargetPaletteEntry>
 } = {}): PadValues {
   // 操作のときに、そのアドレスの引数の VALS を引く(ターゲットが無ければ空の候補で確かめる)
-  const valsAt = (address: string): TargetValsAt => (argIndex) => targetVals(deps.targetPalette?.() ?? [], address, argIndex)
+  const valsAt = (address: string): TargetValsAt => (argIndex) => targetVals(deps.targetPalette?.(address) ?? [], address, argIndex)
   let pad: PadDocument | null = null
   // アドレス → 値を持つ部品(持ち主)と、同じアドレスの部品(持ち主を含む。表示だけの部品も載せる)
   let owners = new Map<string, ValueHolder>()

@@ -107,8 +107,8 @@ export function createPadManager(deps: {
   lockedBy?: (refs: readonly LockRef[], clientId: ClientId, holder: string | undefined) => string | null
   /** OSCQuery の名前空間に載っているアドレス(見つけたターゲットのパレットすべて)。ターゲットが持つ行の表の全行のアクションに使う(HID-500) */
   namespaceAddresses?: () => Iterable<string>
-  /** OSCQuery のパレット(見つけたターゲットすべて)。選択の候補をターゲットの VALS から取る(D-179) */
-  targetPalette?: () => Iterable<TargetPaletteEntry>
+  /** そのアドレスの OSCQuery のパレットの項目(見つけたターゲットすべて)。選択の候補をターゲットの VALS から取る(D-179) */
+  targetPalette?: (address: string) => Iterable<TargetPaletteEntry>
   now?: () => number
   /** 版の印の前半(起動ごとに変わる値)。テストで固定するため注入できる */
   epoch?: string

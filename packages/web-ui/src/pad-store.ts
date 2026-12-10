@@ -513,7 +513,12 @@ export function createPadStore(deps: PadStoreDeps) {
   const paletteByAddress = computed(() => {
     const index = new Map<string, OscQueryTargetView['palette'][number][]>()
     for (const target of queryTargets.value) {
-      for (const item of target.palette) index.set(item.address, [...(index.get(item.address) ?? []), item])
+      for (const item of target.palette) {
+        // 既存の並びへ足す(同じアドレスの項目が多いと、並びを写し直すたびに二乗の時間がかかる。PR #192 のレビュー)
+        const list = index.get(item.address)
+        if (list === undefined) index.set(item.address, [item])
+        else list.push(item)
+      }
     }
     return index
   })
