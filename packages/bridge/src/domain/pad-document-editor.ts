@@ -559,7 +559,7 @@ function setValueType(control: Control, type: ValueType): Control {
       const value = convertValue(target, option.value)
       if (value !== undefined && !options.some(existing => existing.value === value)) options.push({ ...option, value })
     }
-    // ターゲットの候補を取る選択は、固定の候補が空のままでよい(D-179)
+    // ターゲットの候補を取る選択は、固定の候補が空のままでよい(D-181)
     changed.options = options.length > 0 || control.optionsFromTarget === true ? options : [{ value: target === 's' ? 'a' : 0 }]
   }
   return changed
@@ -603,7 +603,7 @@ function withOptions(pad: PadDocument, widgetId: string, part: PadDocumentEditPa
     if (control.kind !== 'select') throw new PadEditError('候補は選択だけが持ちます')
     const options = structuredClone(control.options)
     change(options, control.type)
-    // ターゲットの候補を取る選択は固定の候補を空にできる(D-179)。取らない選択は 1 つ以上要る
+    // ターゲットの候補を取る選択は固定の候補を空にできる(D-181)。取らない選択は 1 つ以上要る
     if (removing && options.length === 0 && control.optionsFromTarget !== true) throw new PadEditError('候補は 1 つ以上要ります')
     return { ...control, options }
   })

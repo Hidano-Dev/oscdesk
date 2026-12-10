@@ -359,7 +359,7 @@ describe('UI-managed rows and values sent with a table action (HID-557)', () => 
   })
 })
 
-describe('select options from the target VALS (D-179)', () => {
+describe('select options from the target VALS (D-181)', () => {
   const MIC = { id: 'mic', kind: 'select', row: 0, column: 0, label: 'Mic', address: '/lip/mic', type: 's', options: [{ value: 'none' }], optionsFromTarget: true }
   const PAIR = { id: 'pair', kind: 'composite', row: 0, column: 1, label: 'Pair', address: '/pair', fields: [{ id: 'a', kind: 'number', label: 'a', type: 'i' }, { id: 'b', kind: 'select', label: 'b', type: 'i', options: [], optionsFromTarget: true }] }
   const MEMBERS = {

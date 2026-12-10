@@ -77,7 +77,7 @@ export const PadDocumentEditSchema = z.discriminatedUnion('op', [
   strictObject({ op: z.literal('removeOption'), ...widget, ...part, index: IndexSchema }),
   strictObject({ op: z.literal('moveOption'), ...widget, ...part, index: IndexSchema, delta: DeltaSchema }),
   strictObject({ op: z.literal('setOption'), ...widget, ...part, index: IndexSchema, raw: TextSchema, label: TextSchema.optional() }),
-  // 選択の候補をターゲットの OSCQuery の VALS から取るか(D-179)。part が field / column ならその引数・欄
+  // 選択の候補をターゲットの OSCQuery の VALS から取るか(D-181)。part が field / column ならその引数・欄
   strictObject({ op: z.literal('setOptionsFromTarget'), ...widget, ...part, optionsFromTarget: z.boolean() }),
   // 送り直す(D-165)。part が column なら表の欄ごと
   strictObject({ op: z.literal('setResend'), ...widget, ...part, resend: z.boolean() }),

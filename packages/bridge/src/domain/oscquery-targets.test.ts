@@ -80,7 +80,7 @@ describe('createOscQueryTargets', () => {
     expect(target.palette.map(item => [item.address, item.kind, item.hold])).toEqual([['/level', 'slider', true], ['/go', 'button', false]])
     expect(targets.destinations()).toEqual([{ host: '192.168.1.20', oscPort: 9000, name: 'Unity' }])
     expect([...targets.paletteAddresses()]).toEqual(['/level', '/go'])
-    // アドレスで引ける(D-179)。同じ配列のままなら索引を作り直さず、ターゲットが消えると空になる
+    // アドレスで引ける(D-181)。同じ配列のままなら索引を作り直さず、ターゲットが消えると空になる
     expect(targets.paletteItemsAt('/level').map(item => item.kind)).toEqual(['slider'])
     expect(targets.paletteItemsAt('/level')).toBe(targets.paletteItemsAt('/level'))
     expect(targets.paletteItemsAt('/none')).toEqual([])
@@ -368,6 +368,17 @@ describe('createOscQueryTargets', () => {
     expect(fitted.unsupported).toEqual([])
     expect(fitted.dropped).toBe(2)
     expect(fitted.bytes).toBe(size * 2)
+  })
+
+  it('keeps only the descriptions of kept items within the same budget (D-179)', () => {
+    const item = { address: '/m/a/x', type: 'f', access: 3 as const, description: null, extendedType: null, range: [], kind: 'number' as const, hold: true }
+    const size = JSON.stringify(item).length + 1
+    const descriptions = [{ address: '/m/a', description: '山田' }, { address: '/m/b', description: '鈴木' }]
+    const fitted = fitPalette([item, { ...item, address: '/m/b/x' }], [], size + JSON.stringify(descriptions[0]).length + 1, descriptions)
+    // /m/b/x は予算で落ちたので、その行の説明も載せない
+    expect(fitted.items.map(entry => entry.address)).toEqual(['/m/a/x'])
+    expect(fitted.descriptions).toEqual([{ address: '/m/a', description: '山田' }])
+    expect(fitPalette([item], [], size, descriptions.slice(0, 1))).toMatchObject({ descriptions: [], dropped: 1 })
   })
 
   it('shares a total palette budget across targets', async () => {

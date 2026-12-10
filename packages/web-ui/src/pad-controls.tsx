@@ -82,7 +82,7 @@ export function SliderControl({ control, binding, label }: { control: PadControl
   )
 }
 
-// 候補の <option> は値で印を付ける(位置で付けると、ターゲットの候補が開いている間に変わったとき、選んだ位置が別の候補を指す。D-179)。
+// 候補の <option> は値で印を付ける(位置で付けると、ターゲットの候補が開いている間に変わったとき、選んだ位置が別の候補を指す。D-181)。
 // 候補の値は型と値の組で重ならない(文書の意味検証と withTargetOptions が重なりを除く)
 const optionKey = (value: number | string) => `${typeof value}:${String(value)}`
 

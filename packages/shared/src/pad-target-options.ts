@@ -1,7 +1,7 @@
 import { PAD_DOCUMENT, collectControlIssues, type PadControl, type PadOption } from './pad-document'
 import type { PaletteRange } from './oscquery'
 
-// 選択の候補をターゲットの OSCQuery の RANGE.VALS から実行時に取る(D-179)。印(optionsFromTarget)の付いた選択は、
+// 選択の候補をターゲットの OSCQuery の RANGE.VALS から実行時に取る(D-181)。印(optionsFromTarget)の付いた選択は、
 // 文書の options を先頭の固定の候補にし、その後ろへターゲットの VALS を足す。ブリッジ(値の検証)と SPA(画面の候補)が
 // 同じ関数で候補を決めるので、画面に出た候補は送れる。名前空間は保管しない(D-164)ので、候補は osc.queryTargets の
 // いまのパレットから毎回作る

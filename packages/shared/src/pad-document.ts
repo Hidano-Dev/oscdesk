@@ -93,7 +93,7 @@ const controlShapes = {
   // T: T / F の型タグで送る。i: 0 / 1 で送る(D-017 の形)
   toggle: { kind: z.literal('toggle'), type: z.enum(['T', 'i']) },
   slider: { kind: z.literal('slider'), type: z.enum(['i', 'f']), min: z.number().finite(), max: z.number().finite(), step: z.number().finite().positive().optional() },
-  // optionsFromTarget: 候補をターゲットの OSCQuery の RANGE.VALS から実行時に足す(D-179。options は先頭に置く固定の候補で、
+  // optionsFromTarget: 候補をターゲットの OSCQuery の RANGE.VALS から実行時に足す(D-181。options は先頭に置く固定の候補で、
   // この印があれば空でもよい。印が無ければ 1 つ以上要る。意味検証の collectControlIssues で見る)
   select: { kind: z.literal('select'), type: z.enum(['i', 'f', 's']), options: z.array(OptionSchema).max(PAD_DOCUMENT.MAX_OPTIONS), optionsFromTarget: z.boolean().optional() },
   // 範囲の片側だけも書ける(OSCQuery の RANGE は MIN だけ・MAX だけもある)
@@ -291,7 +291,7 @@ export function collectControlIssues(control: PadControl, path: (string | number
     if (step !== undefined && type === 'i' && !Number.isInteger(step)) issues.push({ path: [...path, 'step'], message: 'step of an i control must be an integer' })
   }
   if (control.kind === 'select') {
-    // 候補の無い選択は選べるものが無い。ターゲットの VALS から取る印があれば、固定の候補は無くてよい(D-179)
+    // 候補の無い選択は選べるものが無い。ターゲットの VALS から取る印があれば、固定の候補は無くてよい(D-181)
     if ((control.options ?? []).length === 0 && control.optionsFromTarget !== true) issues.push({ path: [...path, 'options'], message: 'select needs at least one option unless optionsFromTarget is true' })
     const seen = new Set<string>()
     ;(control.options ?? []).forEach((option, index) => {
@@ -535,7 +535,7 @@ const PadScalarValueSchema = z.union([z.boolean(), z.number().finite(), z.string
 export const PadValueSchema = z.union([PadScalarValueSchema, z.array(PadScalarValueSchema).max(PAD_DOCUMENT.MAX_FIELDS)])
 export type PadValue = z.infer<typeof PadValueSchema>
 
-/** 表の 1 マスのアドレス(/<表のアドレス>/<行のキー>/<欄のアドレス>。D-164)。ブリッジと SPA(ターゲットの候補を引く。D-179)が使う */
+/** 表の 1 マスのアドレス(/<表のアドレス>/<行のキー>/<欄のアドレス>。D-164)。ブリッジと SPA(ターゲットの候補を引く。D-181)が使う */
 export function padCellAddress(tableAddress: string, key: string, relative: string): string {
   return `${tableAddress}/${key}/${relative}`
 }

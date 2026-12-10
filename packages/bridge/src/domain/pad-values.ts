@@ -43,7 +43,7 @@ type Control = Pick<PadValueWidget | PadField | PadTableColumn, 'kind' | 'type'>
 }
 
 /**
- * 選択の候補に足すターゲットの VALS(D-179)。引数の位置(0 始まり)ごとに引く。渡さなければ(保持値の採用・再送・エコーの照合)、
+ * 選択の候補に足すターゲットの VALS(D-181)。引数の位置(0 始まり)ごとに引く。渡さなければ(保持値の採用・再送・エコーの照合)、
  * ターゲットの候補を取る選択は候補への所属を問わない。ターゲットの名前空間は保管しないので、起動直後・ターゲットが落ちている間に
  * 保持値を候補に無いとして捨てない(利用者の選択を失わない)
  */
@@ -268,7 +268,7 @@ function scalarValue(control: Control, arg: OscArg | undefined, vals?: TargetVal
       const option = options.find(candidate => arg.type === 'f' && typeof candidate.value === 'number'
         ? Math.fround(candidate.value) === Math.fround(received as number)
         : candidate.value === received)
-      // 候補に無い値も型が合えばそのまま読む(候補は実行時に変わる。D-179)
+      // 候補に無い値も型が合えばそのまま読む(候補は実行時に変わる。D-181)
       return option?.value ?? (fromTarget ? received : undefined)
     }
     case 'text':
@@ -378,7 +378,7 @@ export interface PadValues {
 }
 
 export function createPadValues(deps: {
-  /** そのアドレスの OSCQuery のパレットの項目(見つけたターゲットすべて)。選択の候補をターゲットの VALS から取るのに使う(D-179) */
+  /** そのアドレスの OSCQuery のパレットの項目(見つけたターゲットすべて)。選択の候補をターゲットの VALS から取るのに使う(D-181) */
   targetPalette?: (address: string) => Iterable<TargetPaletteEntry>
 } = {}): PadValues {
   // 操作のときに、そのアドレスの引数の VALS を引く(ターゲットが無ければ空の候補で確かめる)

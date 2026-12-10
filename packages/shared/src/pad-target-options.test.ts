@@ -8,7 +8,7 @@ const entry = (address: string, ...vals: ((number | string | boolean)[] | null)[
   range: vals.map(values => (values === null ? null : { min: null, max: null, vals: values })),
 })
 
-describe('targetVals (D-179)', () => {
+describe('targetVals (D-181)', () => {
   it('同じアドレスの VALS を全ターゲットの和集合にし、見つけた順に重なりを除く', () => {
     const palette = [entry('/mic', ['a', 'b']), entry('/other', ['x']), entry('/mic', ['b', 'c'])]
     expect(targetVals(palette, '/mic', 0)).toEqual(['a', 'b', 'c'])
@@ -26,7 +26,7 @@ describe('targetVals (D-179)', () => {
   })
 })
 
-describe('withTargetOptions (D-179)', () => {
+describe('withTargetOptions (D-181)', () => {
   const select = (type: 'i' | 'f' | 's', options: PadControl['options'], optionsFromTarget?: boolean): PadControl =>
     ({ kind: 'select', type, options, ...(optionsFromTarget === undefined ? {} : { optionsFromTarget }) })
 

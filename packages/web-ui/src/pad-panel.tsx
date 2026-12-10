@@ -260,7 +260,7 @@ function CompositeView({ pad, widget }: { pad: PadStore; widget: PadCompositeWid
   const values = pad.channelOf(widget.id).shown.value
   const disabled = !pad.connected.value || widget.readOnly === true || pad.widgetLockLabel(widget.id) !== null
   // 値がまだ無い引数は既定の値で埋める(組み合わせの型は全引数を 1 つのメッセージで送る)
-  // ターゲットの候補を取る引数は、今の VALS を足した候補の先頭を既定にする(固定の候補が空でも送れる値にする。D-179)
+  // ターゲットの候補を取る引数は、今の VALS を足した候補の先頭を既定にする(固定の候補が空でも送れる値にする。D-181)
   const base = (): Scalar[] => widget.fields.map((field, index) => values?.[index] ?? defaultControlValue(pad.withQueryOptions(field, widget.address, index)))
   // 引数の入力欄のどれかがフォーカス中なら、組み合わせの部品の操作を終えない
   const editingFields = useRef(new Set<number>())

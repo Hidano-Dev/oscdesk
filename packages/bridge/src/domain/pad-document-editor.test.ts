@@ -185,7 +185,7 @@ describe('applyPadDocumentEdit: 値を持つ部品', () => {
     expect(refusal(moved, { op: 'removeOption', widget: 'w1', index: 0 })).toBe('候補は 1 つ以上要ります')
   })
 
-  it('takes the options of a select from the target VALS, which may leave the fixed options empty (D-179)', () => {
+  it('takes the options of a select from the target VALS, which may leave the fixed options empty (D-181)', () => {
     let pad = edit(newPad(), { op: 'addWidget', kind: 'select', row: 0, column: 0 })
     pad = edit(pad, { op: 'setOptionsFromTarget', widget: 'w1', optionsFromTarget: true }, { op: 'removeOption', widget: 'w1', index: 0 })
     expect(find(pad, 'w1')).toMatchObject({ options: [], optionsFromTarget: true })

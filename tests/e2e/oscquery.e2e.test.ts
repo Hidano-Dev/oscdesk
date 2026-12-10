@@ -18,6 +18,7 @@ import { connectWsE2eClient, type WsE2eClient } from './helpers/ws-client'
 const NAMESPACE = {
   CONTENTS: {
     scene: {
+      DESCRIPTION: 'シーン',
       CONTENTS: {
         level: { TYPE: 'f', ACCESS: 3, RANGE: [{ MIN: 0, MAX: 1 }], DESCRIPTION: '音量' },
         start: { TYPE: 'N', ACCESS: 2 },
@@ -84,6 +85,8 @@ describe('OSCQuery targets (D-168)', () => {
       ['/scene/start', 'button', false],
     ])
     expect(target.unsupported).toEqual([{ address: '/scene/stamp', type: 't', reason: 'unsupported-type' }])
+    // 候補を下に含む入れ物のノードの説明(表の行の表示名に使う。D-179)
+    expect(target.descriptions).toEqual([{ address: '/scene', description: 'シーン' }])
 
     // 名前空間を書き換えると mock が PATH_CHANGED を送り、ブリッジは木を取り直す
     fs.writeFileSync(namespaceFile, JSON.stringify({ CONTENTS: { mode: { TYPE: 's', ACCESS: 3, RANGE: [{ VALS: ['a', 'b'] }] } } }))
@@ -140,7 +143,7 @@ describe('OSCQuery targets (D-168)', () => {
     }
   })
 
-  test('follows a select\'s options from the target VALS without re-editing the pad (D-179)', async () => {
+  test('follows a select\'s options from the target VALS without re-editing the pad (D-181)', async () => {
     const httpPort = await reserveTcpPort()
     const namespaceFile = path.join(workDir, 'namespace.json')
     const namespace = (vals: string[]) => JSON.stringify({ CONTENTS: { lip: { CONTENTS: { mic: { TYPE: 's', ACCESS: 3, RANGE: [{ VALS: vals }] } } } } })

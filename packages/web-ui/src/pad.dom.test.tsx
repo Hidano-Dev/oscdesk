@@ -152,6 +152,34 @@ describe('pad main screen: run (happy-dom)', () => {
     expect(sent('osc.padSet')).toEqual([])
   })
 
+  it('names the rows of a target table by the DESCRIPTION of the row node, and falls back to the key (D-179)', () => {
+    const { widget, receive } = mount()
+    const members = STAGE_PAD.widgets.find((item) => item.id === 'members')!
+    receive(padDocumentFrame({ ...STAGE_PAD, widgets: STAGE_PAD.widgets.map((item) => item === members ? { ...item, rows: { source: 'target' } } as PadWidget : item) }, { version: 'v2' }))
+    const frame = wireSample('downstream-osc-query-targets')
+    if (frame.type !== 'osc.queryTargets') throw new Error('not targets')
+    const first = frame.targets[0]!
+    const cell = (address: string, description: string | null = null) => ({ ...first.palette[0]!, address, description })
+    receive({
+      ...frame,
+      targets: [{
+        ...first,
+        // m07 は入れ物の行のノードの説明、m09 は行のノード自体が書ける項目でその説明、m08 は説明なし
+        palette: [cell('/member/m07/active', '有効'), cell('/member/m08/active'), cell('/member/m09'), cell('/member/m09/active')].map((item, index) => index === 2 ? { ...item, description: '鈴木' } : item),
+        descriptions: [{ address: '/member', description: 'メンバー' }, { address: '/member/m07', description: '山田' }],
+      }],
+    })
+    const name = (key: string) => widget('members')?.querySelector(`[data-row="${key}"] .pad-row-name`)?.textContent
+    expect(name('m07')).toBe('山田')
+    expect(name('m09')).toBe('鈴木')
+    expect(name('m08')).toBe('m08')
+    // 説明を出すときはキーも添える(同じ名前の行を見分けられるように)
+    expect(widget('members')?.querySelector('[data-row="m07"] .caption')?.textContent).toBe('m07')
+    // 説明の無い古いブリッジのフレームでもキーで出す
+    receive({ ...frame, targets: [{ ...first, palette: [cell('/member/m07/active')], descriptions: undefined }] })
+    expect(name('m07')).toBe('m07')
+  })
+
   it('sends table cells, row actions, the bulk toggle and UI row edits', () => {
     const { widget, sent, receive, container } = mount()
     const table = widget('members')!
@@ -215,7 +243,7 @@ describe('pad main screen: run (happy-dom)', () => {
   })
 })
 
-describe('select options from the target VALS (D-179, happy-dom)', () => {
+describe('select options from the target VALS (D-181, happy-dom)', () => {
   const TARGET_PAD = PadDocumentSchema.parse({
     format: 'oscdesk-pad', version: 2, rows: 2, columns: 2,
     widgets: [

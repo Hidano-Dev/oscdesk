@@ -207,6 +207,7 @@ mDNS で見つけたか設定(`oscQuery.targets`)で直接指定した OSCQuery 
       {"address":"/scene/level","type":"f","access":3,"description":"音量","extendedType":null,
        "range":[{"min":0,"max":1,"vals":null}],"kind":"slider","hold":true}],
     "unsupported":[{"address":"/scene/stamp","type":"t","reason":"unsupported-type"}],
+    "descriptions":[{"address":"/scene","description":"シーン"}],
     "dropped":0}]}
 ```
 
@@ -219,6 +220,7 @@ mDNS で見つけたか設定(`oscQuery.targets`)で直接指定した OSCQuery 
 - **`status`** / **`error`**: `loading`(初めての読み込み中)/ `ready` / `error`(一度も読めていない)。読めなかった理由は `error`(読めたことのあるターゲットの一時的な失敗は `status` を `ready` のまま、前の候補を残して `error` に理由を出す)。読めなければ間を置いて読み直す
 - **`palette`**: 書けるノード(`ACCESS` が 2 か 3)だけ。`range` は引数ごと(`RANGE` が無い・読めない引数は `null`)。`kind` は推定した部品の種類(`button`・`toggle`・`select`・`slider`・`number`・`text`・`color`・`composite`。規則は `packages/shared/src/pad-from-node.ts` の `padWidgetFromNode` で、編集の `addWidgetFromNode` が置く部品の種類と同じ。D-171。作れないノードは `unsupported`)。`hold` は保持して送り直す既定(`ACCESS` 3 なら `true`、2 なら `false`。D-165)。上限 4,096 件
 - **`unsupported`**: 書けるが部品にできないノード(`unsupported-type`: `h`・`d`・`t`・`b`・`[]` などを含む型や、引数が 17 個以上・`r` を含む組み合わせ / `invalid-address`: ASCII でない・OSC のパターンの文字を含む・`/sys` と `/oscdesk` の下・256 文字を超えるパス)。上限 512 件。候補(`palette` と `unsupported`)は件数に加えて JSON の大きさでも縛り、1 ターゲット 1 MiB・全ターゲットの合計 8 MiB に収める(先頭から載せる)。`dropped` は上限・予算で載せなかった件数。同じエンドポイント(ホストと HTTP のポート)を別のインスタンス名で告知されても 1 つのターゲットとして持ち(名乗ったインスタンス名はすべて覚え、最後の 1 つが消えたときだけターゲットを消す)、mDNS で 1 台の PC から持つターゲットは 8 個まで
+- **`descriptions`**: `palette` の項目を下に含むノード(祖先。項目そのものは除く)のうち、`DESCRIPTION` を持つものの説明(D-179)。入れ物のノードでも読むだけのメソッドでもよい。SPA はターゲットが持つ行の表(`rows.source: "target"`)で、行のノード(`<表のアドレス>/<キー>`)の説明を行の表示名にする(行のキーは ASCII に限るので、日本語の名前はここで運ぶ)。行のノード自体が書ける項目なら、`palette` の項目の `description` を使う。説明が無ければキーを出す。空の説明は載せない。上限 4,096 件で、`palette` と同じ予算(JSON の大きさ)に含める。省略してよい(無ければ説明が無いのと同じ)
 - **上限**: HTTP の応答 8 MiB・木の深さ 32・ノード 20,000・1 回の取得 `oscQuery.fetchTimeoutMs`(既定 5 秒)。超えた名前空間は読まず `error` に理由を出す
 
 ### `osc.padList` — 保存済みパッドの一覧
@@ -534,7 +536,7 @@ mDNS の問い合わせを出し直し、知っているターゲットすべて
 
 - 名前と `version` が採用中のものと違えば送らずに `pad-set-rejected`(`stale-pad: <名前>@<version>`)
 - 値は部品の型と値域で確かめる(トグルは真偽値で `T` なら OSC 1.0 の `T` / `F`、`i` なら 0 / 1、スライダーと数値は型どおりの数で範囲の中、選択は候補のどれか、文字は `maxLength` と NUL・孤立サロゲートの無いこと、組み合わせは引数の数と各引数、`ffff` の色は 0〜1 の数 4 つ)。合わなければ `pad-set-rejected`(`out-of-range: …`・`type-mismatch: …`・`not-an-option`・`unknown-widget: <id>`・`read-only: <id>`・`unknown-row: <id>[<key>]`・`too-many-rows: …` など)。`r` の色は wire と osc-codec が運べないので `unsupported-type: r`(`T` / `F` は HID-492 で運べるようになった)
-- 選択の候補をターゲットから取る印(`optionsFromTarget: true`。部品・組み合わせの引数・表の欄)があれば、候補は文書の `options`(先頭の固定の候補。印があれば空でよい)に、そのアドレス(表はマスのアドレス)の引数の位置の `RANGE.VALS` を、いま `osc.queryTargets` に載っている全ターゲットの和集合で足したもの(型に合う値だけ、候補の上限 256 まで)。操作の値はこの候補で確かめ、SPA も同じ関数(shared の `withTargetOptions`)で画面の候補を作る。保持値の採用・再送・エコーでは候補への所属を問わない(名前空間を読む前やターゲットが落ちている間に、保持値を捨てない。D-179)
+- 選択の候補をターゲットから取る印(`optionsFromTarget: true`。部品・組み合わせの引数・表の欄)があれば、候補は文書の `options`(先頭の固定の候補。印があれば空でよい)に、そのアドレス(表はマスのアドレス)の引数の位置の `RANGE.VALS` を、いま `osc.queryTargets` に載っている全ターゲットの和集合で足したもの(型に合う値だけ、候補の上限 256 まで)。操作の値はこの候補で確かめ、SPA も同じ関数(shared の `withTargetOptions`)で画面の候補を作る。保持値の採用・再送・エコーでは候補への所属を問わない(名前空間を読む前やターゲットが落ちている間に、保持値を捨てない。D-181)
 - 同じアドレスの後の部品の操作は、持ち主の型と値域でも読める値だけを通し(合わなければ `owner-mismatch: <持ち主> …`)、持ち主の型で送る
 - ロックの単位は値の部品 `{"widget": "<id>"}`(同じアドレスの部品すべてのロックを見る)と表の行 `{"widget": "<id>", "key": "<キー>"}`。パッドのロックは、同じアドレスへ送る `osc.message`・`osc.batch`・パッドのボタン(`osc.padPress`)・表のアクション(`osc.padAction`)でも確かめる(ボタンとアクションは持ち主の印を持たないので、ロック中なら `locked` で断る)。ほかの持ち主がロック中なら `code: "locked"`
 - 全宛先へ 1 メッセージで送り(送信ログは `origin: "ui"`)、送れたものだけを保持値に入れて `osc.padValues`(`full: false`)を全 UI へ配る。表のマスのアドレスは `/<表のアドレス>/<key>/<欄のアドレス>`
@@ -650,7 +652,7 @@ mDNS の問い合わせを出し直し、知っているターゲットすべて
 | 下り `notice` | `downstream-notice`、`downstream-notice-network-settings-applied`、`downstream-notice-network-settings-applied-request-id`、`downstream-notice-batch-rejected-request-id`(拒否例: `downstream-notice-empty-request-id`) |
 | 下り `osc.sentLog` | `downstream-sent-log`、`downstream-sent-log-backlog-empty`、`downstream-sent-log-pad`(拒否例: `downstream-sent-log-unknown-origin`、`downstream-sent-log-missing-batch`) |
 | 下り `destinations` | `downstream-destinations`、`downstream-destinations-all-devices`、`downstream-destinations-networks`、`downstream-destinations-unsaved`、`downstream-destinations-aliases`、`downstream-destinations-oscquery-services`(拒否例: `downstream-destinations-no-target`、`downstream-destinations-alias-too-long`、`downstream-destinations-missing-alias`) |
-| 下り `osc.queryTargets` | `downstream-osc-query-targets`(拒否例: `downstream-osc-query-targets-bad-kind`) |
+| 下り `osc.queryTargets` | `downstream-osc-query-targets`(拒否例: `downstream-osc-query-targets-bad-kind`・`downstream-osc-query-targets-empty-description`) |
 | 下り `osc.padList` | `downstream-pad-list`、`downstream-pad-list-none-active` |
 | 下り `osc.padDocument` / `osc.padDocumentEdited` | `downstream-pad-document`、`downstream-pad-document-edited`(拒否例: `downstream-pad-document-v1`) |
 | 下り `osc.padValues` / `osc.padEcho` / `osc.padResend` | `downstream-pad-values`、`downstream-pad-echo`、`downstream-pad-resend`(拒否例: `downstream-pad-values-tagged`、`downstream-pad-resend-extra`) |
