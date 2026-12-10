@@ -964,7 +964,7 @@
 - **判断(ログを重ねない)**: 周期の作り直しは、受け口が待ち受けていない間は試みない。中身のせいで送れない一覧(60 KiB 超・アドレスが不正)は送る前に `OscStringList.TryValidate` で分けて `SendStrings` を呼ばず、正規化の警告とその理由は一覧か警告の文が変わったときにだけ出す(3 秒ごとに同じ警告を積まない。一覧が同じでも、供給元が壊れて前回の一覧を使い始めたことや新しく除いた名前は知らせる。`SendNow` では毎回出す)。送り出しの失敗(ソケット・返信先)は一時的なことがあるので記録せず次の周期で送り直し、`MarkDirty` の変化と `SendNow` の要求は 1 秒おいて送り直す(周期なしの使い方でも落とさない。要求の送り直しは一覧が前回と同じでも送る。ブリッジは要求への応答の失敗を知らず要求を送り直さないため)。印は `Publish` の前に消費し、`Publish` の中(供給元・`Sent` の購読者)で立った `MarkDirty` は残す。送り直しを待つ間は周期が 1 秒より短くても待つ。同じ `OscReceiver` の返信先(`ReplyHost` / `ReplyPort`)を変えたときも前回送れた記録を消す。制御文字や不正な UTF-16 を含むアドレスは `OscCodec` が書けないので、中身の不正として送り直さない。書式文字だけの名前の判定は、補助平面の書式文字(サロゲートの対)も 1 文字として見る。初回の周期は有効化から 1 周期後で、起動直後には送らない(ブリッジは到達の初報で要求を送るので、それで届く)
 - **既知の限界**: 受け手が一覧を失ったこと(ブリッジの再起動)は部品から見えないので、`Feed.Reset` は呼ぶ側に任せる(ふつうはブリッジの要求が来るので要らない)。周期は `Time.realtimeSinceStartup` で数え、`Update` の粒度で遅れる
 
-### D-099: レコードの保持値と適用待ちの帳簿を、値の型を型パラメータにした 2 つの型として中核に置く
+### D-099: レコードの保持値と適用待ちの帳簿を、値の型を型パラメータにした 2 つの型として中核に置く (一部 → D-184)
 
 - **背景**: レコード(D-059・D-062・D-087)を受けるアプリは、キーまたは行 ID ごとに直近の値を持ち、トリガで適用する。フォーク a8-oscdesk のホストは、`keysFrom` が Unity 側の一覧のレコード用と、`keysFrom.source` が `"ui"` のレコード用の 2 つの帳簿を自前で持っていたが、中身は案件に依存しない(HID-358)
 - **判断(2 つの型)**: `Runtime/Core/` に `OscKeyedBook<T>`(Unity 側の一覧)と `OscUiRowBook<T>`(UI で管理する一覧)を置く。値の型は利用側が決め、レコードから値を組み立てる部分(検証を含む)は利用側が書く。帳簿は保持・並び・待ちの規則だけを持つ
@@ -973,7 +973,7 @@
 - **判断(読み取りの補助)**: フィールド id があれば id で、無ければ位置で読む規則と、読めなかった理由の溜め込みを `OscRecordReader` に置く(ホストの `IndexOf` / `Explain` の一般化)。Record Fields があるのに id が見つからないときは位置に戻らず欠けとする(定義と違う並びの行を位置で読むと別のフィールドの値を黙って使う)。理由は利用側のログに混ぜるため英語の `label + fieldId + ": " + 理由`。行の表記の規則は型引数の要らない `OscUiRowBook.Label`
 - **既知の限界**: 帳簿はスレッドセーフではない(`OscReceiver` のイベントと同じくメインスレッドから使う)。値の検証(値域・候補の照合)と、一覧の件数の上限は案件ごとに違うので帳簿に入れていない
 
-### D-100: 受け口の行のイベントへの関数の登録を、利用側のメソッドに付けた `[OscAddress]` の宣言からエディタで組む
+### D-100: 受け口の行のイベントへの関数の登録を、利用側のメソッドに付けた `[OscAddress]` の宣言からエディタで組む (一部 → D-184)
 
 - **背景**: `OscReceiverEditor` は定義から足りない行を足し、Record の行のフィールド id と Record Row Ids を揃えられた(`OscDefinitionRows.ExpectedBindings`)が、行のイベントへ関数を登録するのは利用側の手作業だった。フォーク a8-oscdesk のホストは Editor ツール(`OscDeskHostWiring`)にアドレスごとの switch を書き、`UnityEventTools` で永続リスナーを冪等に登録していた(実行時の `AddListener` は A4 の警告になり、インスペクタからも見えないため)。仕組みは案件に依存せず、どのアプリも同じものを書くことになる(HID-359)
 - **判断(宣言)**: 中核のアセンブリ `OscDesk.Receiver`(`Runtime/Core/`)に属性 `OscAddressAttribute` を置き、利用側はメソッドに `[OscAddress("/app/foo/values")]` を付ける。`noEngineReferences` の中核に置くのは、利用側の実行時のスクリプト(自前の asmdef を含む)から参照でき、`UnityEngine` を要らないため。実行時には何もしない(振り分けは従来どおり対応表の UnityEvent だけ)。1 つのメソッドに複数のアドレスを宣言できる(一覧の要求を 1 つの関数で受けるなど)
@@ -1925,3 +1925,16 @@
 - **影響**: 受け口の中で bool を書く経路はエコーだけで、エコーは書く前に `int` に直すので、ブリッジへ届くバイト列は変わらない。フォーク側が `OscCodec.EncodeMessage` に bool を渡していれば、型タグが `i` から `T` / `F` に変わる
 - **覆したもの**: D-095 の「書くのは `i` / `f` / `s` / `b` で、bool は `i` の 0/1」
 - **テスト**: `packages/osc-codec/src/osc-binary-samples.test.ts`(`messages` の `T` / `F` の見本の両方向と、`receiverDecode` の「T and F decode as bool」と同じバイト列であること)、oscdesk-unity の EditMode テスト(`OscBinarySamplesTests`・`OscCodecTests`)
+
+## 2026-12-10 受け口の定義ファイルの撤去
+
+### D-184: 公開の前に、受け口のパッケージからサーフェス定義 JSON を前提にした機能を撤去し、行は `[OscAddress]` の宣言から足す(HID-566)
+
+- **背景**: D-175 でブリッジはサーフェス定義と実行時の一覧(`optionsFrom`・`keysFrom`)を撤去した。受け口のパッケージ `com.hidano.oscdesk` には、定義 JSON を読む機能が残っていた。`OscReceiver` の「定義ファイル」(`definitionFile`)、定義と対応表を比べる警告 A1・A5〜A7、定義から行を足す・Record の行を揃える・配線するボタン(D-100)、読み手 `OscDefinitionReader` / `OscDefinitionRows`、`keysFrom.source` が `"ui"` のレコード用の帳簿 `OscUiRowBook<T>`(D-099)、サンプルの `MinimalReceiver.surface.json` である。`UNITY_PROTOCOL.md` §5 はこれらを「パッケージの機能の記録で、いまのブリッジには相手がいない」としていた。パッケージはまだ npmjs に公開していない(HID-361)
+- **判断**: これらを oscdesk-unity から撤去する。`OscBindingAudit.Audit` は定義を取らず、対応表の行だけで A2〜A4 を出す。`[OscAddress]` は残す。インスペクタの「[OscAddress] から行を追加して配線」と `OscReceiverWiring.WireFromDeclarations` / `AddDeclaredRows` が、宣言のうち登録できるものについて、行の無いアドレスの行を引数の型で足し(Record の行はフィールド id を空・`Record Row Ids` をオフで)、`WireListeners` で関数を登録する。同じアドレスに別の型の行が既にあれば足さず、型の食い違いとして警告する。サンプルは定義 JSON を外し、`/sample/value` と `/sample/hello` の行を OSCQuery のパレットから置く手順にする。テストが見本を読む JSON の読み手は、テストのアセンブリへ移す
+- **理由**: 今のブリッジには定義 JSON を読む相手が無い。行は OSCQuery の名前空間として公開され、パレットから置ける(D-164)ので、Unity 側で行を作る元は定義でなく、受ける関数の宣言で足りる。相手の無い API を、公開する最初の版に入れない(D-182 と同じ考え方)。公開前なら利用者の互換を気にせず API を減らせる
+- **退けた案**: (a) 残して公開し、文書だけ直す — 相手の無い API とシリアライズするフィールドが 1.0.0 に入り、外すときに major を上げることになる。(b) `[OscAddress]` も撤去する — OSCQuery の公開には使わないが、関数の登録を宣言で書けるのは定義と関係なく便利で、行を足す元としても使える
+- **残したもの**: Record の行と `Record Row Ids`(D-087。送り手が行 ID を付けて送るレコードを受ける形として)、`OscKeyedBook<T>`・`OscRecordReader`(D-099)、Strings の行(パッドの表の行の一覧 `keysAddress` を受けられる)
+- **限界**: サンプルのシーンには、撤去したフィールド `definitionFile` の値が残っている(`Samples~` は Unity が取り込まないのでエディタで保存し直せず、シーンの YAML は手で編集しない)。Unity は読み込むときに知らないフィールドを捨てるので、動作には影響しない
+- **覆したもの**: D-099 の `OscUiRowBook<T>`、D-100 の「定義から配線」(配線の元を定義から宣言へ変えた)
+- **テスト**: oscdesk-unity の EditMode テスト(`OscReceiverWiringTests` を宣言から行を足す形に書き直し、定義の読み取り・A1・A5〜A7・`OscUiRowBookTests` を消す)。この文書は `corepack pnpm test:guards`

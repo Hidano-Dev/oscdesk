@@ -118,7 +118,7 @@ Unity の受け口(UPM パッケージ `com.hidano.oscdesk`)と検証用の Unit
 
 ## HID-164: Unity の汎用 OSC レシーバ(OscReceiver)
 
-> (一部は D-175 で撤去した: 手順 3 の「定義ファイル」に使うサーフェス定義と、定義のスライダー・GO ボタン。受け口の振り分けは、パッドに同じアドレスの部品を置いて確かめる)
+> (一部は D-175・D-184 で撤去した: 手順 3 の「定義ファイル」に使うサーフェス定義と、定義のスライダー・GO ボタン。「定義ファイル」の欄そのものも D-184 でパッケージから撤去した。受け口の振り分けは、パッドに同じアドレスの部品を置いて確かめる)
 
 自動テスト: Unity の EditMode(`OscDesk.Receiver.Tests`。CI の `Unity CI` で全件実行)。UI / ブリッジ側の `corepack pnpm test` の対象外。信頼できる LAN 内でのみ試すこと(認証なし)。
 
@@ -282,7 +282,7 @@ Unity の受け口(UPM パッケージ `com.hidano.oscdesk`)と検証用の Unit
 
 ## HID-210 / HID-217: OscReceiver の名前空間・レコードの行
 
-> (一部は D-175 で撤去した: 定義のレコードと、Unity の一覧から行を作る手順。名前空間の移動の手順は今も使える)
+> (一部は D-175・D-184 で撤去した: 定義のレコードと、Unity の一覧から行を作る手順。手順 2・3 の「定義ファイル」・A5・A6・「Record の行のフィールド id を定義に合わせる」は D-184 でパッケージから撤去した。名前空間の移動の手順は今も使える)
 
 受信の観測(HID-209)は上の節を参照(D-060)。
 
@@ -688,11 +688,11 @@ Unity の受け口(UPM パッケージ `com.hidano.oscdesk`)と検証用の Unit
 
 ## HID-354: 受け口の UPM パッケージ(`com.hidano.oscdesk`、D-096)
 
-自動テスト: Unity の EditMode(`OscDesk.Receiver.Tests`。`oscdesk-unity` の manifest の `testables` で CI の `Unity CI` が実行。`OscReceiverPackageTests` がスクリプトの GUID・アセンブリ名・インスペクタ拡張の結び付きを確かめる)と、`oscdesk-unity` の `scripts/check-package.ps1`(Unity CI の最初の段。見本の写しと本リポジトリの `protocol/` の一致・`.meta` の揃い・版と CHANGELOG。D-136 で `tests/guards/unity-package.test.ts` から移した。サンプルの定義の受理は手順 3 で確かめる)。**認証が無いため信頼できる LAN 内でのみ試すこと。インターネットや信頼できないネットワークへ公開しない。**
+自動テスト: Unity の EditMode(`OscDesk.Receiver.Tests`。`oscdesk-unity` の manifest の `testables` で CI の `Unity CI` が実行。`OscReceiverPackageTests` がスクリプトの GUID・アセンブリ名・インスペクタ拡張の結び付きを確かめる)と、`oscdesk-unity` の `scripts/check-package.ps1`(Unity CI の最初の段。見本の写しと本リポジトリの `protocol/` の一致・`.meta` の揃い・版と CHANGELOG。D-136 で `tests/guards/unity-package.test.ts` から移した。サンプルの行が OscDesk のパレットに出て操作できることは手順 3 で確かめる)。**認証が無いため信頼できる LAN 内でのみ試すこと。インターネットや信頼できないネットワークへ公開しない。**
 
 1. `oscdesk-unity` を Unity 6000.0.36f1 で開く。**期待**: Package Manager の In Project に **OscDesk Receiver**(`com.hidano.oscdesk`、Custom / 埋め込み)が出て、Console にコンパイルエラーが無い。`Assets/` に `OscReceiver/` が無い。Test Runner の EditMode に `OscDesk.Receiver.Tests` が出て全件緑
 2. 既存のシーン(パッケージ化の前に `OscReceiver` を付けて保存したもの)を開く。**期待**: Missing Script にならず、対応表と登録した関数が残っている
-3. パッケージの **Samples** から **Minimal Receiver** を Import し、`Assets/Samples/.../MinimalReceiver.unity` を開いて Play する。`start-oscdesk.bat`(mock-unity なし)でブリッジと UI を起動し、UI で同じフォルダの `MinimalReceiver.surface.json` を読み込んで採用する。**期待**: Unity の表示が「接続中」になり RTT が出る。スライダーを動かすと Console に `[MinimalReceiver] /sample/value = …`、ボタンで `[MinimalReceiver] /sample/hello` が出て、エコーで確定する
+3. パッケージの **Samples** から **Minimal Receiver** を Import し、`Assets/Samples/.../MinimalReceiver.unity` を開いて Play する。`start-oscdesk.bat`(mock-unity なし)でブリッジと UI を起動し、OSCQuery のパレットから `/sample/value`(スライダー)と `/sample/hello`(ボタン)をパッドに置く(サンプルの定義 JSON は D-184 で外した)。**期待**: Unity の表示が「接続中」になり RTT が出る。スライダーを動かすと Console に `[MinimalReceiver] /sample/value = …`、ボタンで `[MinimalReceiver] /sample/hello` が出て、エコーで確定する
 4. **レジストリから入れた形**: `oscdesk-unity` のリポジトリ直下で `cd Packages/com.hidano.oscdesk` → `npm pack --pack-destination <リポジトリの外のフォルダ>` で作った `.tgz` を(パッケージの中に作ると、開いている Unity が取り込んで `.meta` を作ってしまう)、空の Unity 6000.0 プロジェクトの manifest に `"com.hidano.oscdesk": "file:<.tgz の絶対パス>"` と `"testables": ["com.hidano.oscdesk"]` で入れる(`.tgz` は読み取り専用で入るので、npmjs から入れたときと同じく `.meta` の欠けが見える)。**期待**: Console に「has no meta file」や コンパイルエラーが出ず、EditMode の `OscDesk.Receiver.Tests` が全件緑(oscdesk リポジトリの外でも通る)。手順 3 と同じくサンプルでブリッジと ping / エコーが通る
 5. 公開後(`oscdesk-unity` の `docs/UPM_PACKAGE.md`): 空の Unity 6000.0 プロジェクトに npmjs のスコープ付きレジストリと `"com.hidano.oscdesk": "<版>"` を足すだけで、手順 3・4 と同じ結果になる
 
@@ -708,12 +708,12 @@ Unity の受け口(UPM パッケージ `com.hidano.oscdesk`)と検証用の Unit
 
 ## HID-359: `[OscAddress]` の宣言からの配線(D-100)
 
-> (一部は D-175 で撤去した: 配線の元にするサーフェス定義のファイル。受け口の機能の記録として残す)
+> (D-184 で、配線の元にするサーフェス定義のファイルをやめ、`[OscAddress]` の宣言から行を足すようにした。手順はその形に直した)
 
-自動テスト: Unity の EditMode(`OscDesk.Receiver.Tests` の `OscReceiverWiringTests`。宣言だけで定義のすべての行(Value 4 型・Trigger・Strings・Record)に永続リスナーが付くこと、2 回目は何も変えないこと、手で登録したリスナーを残すこと、型の合わない・登録できない宣言と関数の無い行を警告すること)。**認証が無いため信頼できる LAN 内でのみ試すこと。インターネットや信頼できないネットワークへ公開しない。**
+自動テスト: Unity の EditMode(`OscDesk.Receiver.Tests` の `OscReceiverWiringTests`。宣言だけで宣言したすべてのアドレスの行(Value 4 型・Trigger・Strings・Record)が足されて永続リスナーが付くこと、別の型の行が既にあれば行を足さずに警告すること、2 回目は何も変えないこと、手で登録したリスナーを残すこと、型の合わない・登録できない宣言と関数の無い行を警告すること)。**認証が無いため信頼できる LAN 内でのみ試すこと。インターネットや信頼できないネットワークへ公開しない。**
 
 1. `oscdesk-unity` を Unity 6000.0.36f1 で開き、新しいシーンに空の GameObject を置いて `OscReceiver` を追加する。同じ GameObject に、`[OscAddress("/sample/value")] public void OnValue(float v)` と `[OscAddress("/sample/hello")] public void OnHello()` を持つスクリプトを付ける(サンプル `MinimalReceiverLogger` と同じ形でよい)
-2. インスペクタの「定義ファイル」に `Samples~/MinimalReceiver/MinimalReceiver.surface.json` を取り込んだもの(Import したサンプルの `.json`)を設定し、「定義から配線([OscAddress] の関数を登録)」を押す。**期待**: `/sample/value`(Float)と `/sample/hello`(Trigger)の行ができ、それぞれの `On Float` / `On Trigger` に手順 1 の関数が Runtime Only で登録される。インスペクタの下と Console に「行を追加」「リスナーを登録」の変更が出て、A4(関数が登録されていない)の警告が消える
+2. インスペクタの「[OscAddress] から行を追加して配線」を押す。**期待**: `/sample/value`(Float)と `/sample/hello`(Trigger)の行ができ、それぞれの `On Float` / `On Trigger` に手順 1 の関数が Runtime Only で登録される。インスペクタの下と Console に「行を追加」「リスナーを登録」の変更が出て、A4(関数が登録されていない)の警告が消える
 3. もう一度押す。**期待**: 「変更はありません」で、リスナーは増えない。手でイベントに足した別の関数も残る
 4. 手順 1 の `OnValue` の引数を `int` に変えて押し直す。**期待**: 「行 /sample/value の型は Float ですが、… は Int の行で受ける形」の警告が出て、登録は足されない(既に付いたリスナーは消さない)
 5. シーンを保存して開き直し、Play で OscDesk(`start-oscdesk.bat`)からスライダーとボタンを操作する。**期待**: 登録した関数が呼ばれる(配線がシーンに保存されている)
