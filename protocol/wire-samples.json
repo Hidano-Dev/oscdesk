@@ -1405,6 +1405,7 @@
               { "address": "/scene/mode", "type": "s", "access": 3, "description": null, "extendedType": null, "range": [{ "min": null, "max": null, "vals": ["a", "b"] }], "kind": "select", "hold": true }
             ],
             "unsupported": [{ "address": "/scene/stamp", "type": "t", "reason": "unsupported-type" }],
+            "descriptions": [{ "address": "/scene", "description": "シーン" }],
             "dropped": 0
           },
           {
@@ -1425,7 +1426,25 @@
           }
         ]
       },
-      "note": "OSCQuery のターゲット(D-168)。mDNS で見つけたか設定で指定したターゲットごとに、送り先(host と oscPort)・起動 ID・部品の候補(書けるノードだけ)を載せる。変わるたびに全量"
+      "note": "OSCQuery のターゲット(D-168)。mDNS で見つけたか設定で指定したターゲットごとに、送り先(host と oscPort)・起動 ID・部品の候補(書けるノードだけ)を載せる。変わるたびに全量。descriptions は候補を下に含むノードの DESCRIPTION(表の行の表示名。D-179)で、省略してよい(2 つ目のターゲット)"
+    },
+    {
+      "name": "downstream-osc-query-targets-empty-description",
+      "direction": "downstream",
+      "valid": false,
+      "frame": {
+        "v": 1,
+        "type": "osc.queryTargets",
+        "mdns": "off",
+        "targets": [
+          {
+            "id": "u", "source": "mdns", "name": null, "host": "192.168.1.20", "httpPort": 9100, "oscPort": null, "bootId": null,
+            "pathEvents": false, "status": "ready", "error": null, "fetchedAt": null,
+            "palette": [], "unsupported": [], "descriptions": [{ "address": "/member/m01", "description": "" }], "dropped": 0
+          }
+        ]
+      },
+      "note": "説明の無いノードは descriptions に載せない(空の文字列は断る。D-179)"
     },
     {
       "name": "downstream-osc-query-targets-bad-kind",

@@ -22,6 +22,8 @@ export const OSCQUERY = {
   MAX_PALETTE_ITEMS: 4_096,
   /** 未対応として一覧に載せる件数の上限 */
   MAX_UNSUPPORTED_ITEMS: 512,
+  /** 候補を含むノード(表の行のノードなど)の説明を載せる件数の上限(D-179) */
+  MAX_DESCRIBED_NODES: 4_096,
   /** 1 つのターゲットの VALS の件数の上限(選択の選択肢) */
   MAX_VALS: 256,
   MAX_DESCRIPTION_CHARS: 256,
@@ -93,9 +95,22 @@ export const PaletteUnsupportedSchema = z.object({
 }).strict()
 export type PaletteUnsupported = z.infer<typeof PaletteUnsupportedSchema>
 
+/**
+ * 候補(palette の項目)を下に含むノードの DESCRIPTION(D-179)。ターゲットが持つ行の表は、行のノード(/member/<キー>)の説明を
+ * 行の表示名にする(行のキーは ASCII に限るので、日本語の名前はここでしか運べない)。行のノードはふつう書けない入れ物で
+ * パレットに載らないため、別の一覧で運ぶ
+ */
+export const PaletteDescriptionSchema = z.object({
+  address: z.string().min(2).max(OSCQUERY.MAX_ADDRESS_CHARS),
+  description: z.string().min(1).max(OSCQUERY.MAX_DESCRIPTION_CHARS),
+}).strict()
+export type PaletteDescription = z.infer<typeof PaletteDescriptionSchema>
+
 export interface Palette {
   items: PaletteItem[]
   unsupported: PaletteUnsupported[]
+  /** 項目を下に含むノード(項目そのものは除く)のうち DESCRIPTION を持つもの。項目の並びで最初に現れた順 */
+  descriptions: PaletteDescription[]
   /** 上限で切った件数(載せなかった項目の数) */
   dropped: number
 }
@@ -126,8 +141,14 @@ export interface OscQueryMethod {
   range: (PaletteRange | null)[]
 }
 
+/** メソッドでない入れ物のノード(CONTENTS を持ち TYPE の無いもの)のうち、DESCRIPTION を持つもの(D-179) */
+export interface OscQueryContainer {
+  address: string
+  description: string
+}
+
 export type NamespaceResult =
-  | { ok: true; methods: OscQueryMethod[] }
+  | { ok: true; methods: OscQueryMethod[]; containers: OscQueryContainer[] }
   | { ok: false; reason: 'not-an-object' | 'too-deep' | 'too-many-nodes' }
 
 /**
@@ -137,6 +158,7 @@ export type NamespaceResult =
 export function parseOscQueryNamespace(raw: unknown): NamespaceResult {
   if (!isPlainObject(raw)) return { ok: false, reason: 'not-an-object' }
   const methods: OscQueryMethod[] = []
+  const containers: OscQueryContainer[] = []
   let count = 0
   // 再帰でなく明示のスタックで辿る(深さの上限があっても、深い再帰はテストの環境ごとに限界が違う)
   const stack: { node: Record<string, unknown>; path: string; depth: number }[] = [{ node: raw, path: '/', depth: 0 }]
@@ -149,15 +171,18 @@ export function parseOscQueryNamespace(raw: unknown): NamespaceResult {
     // FULL_PATH を正とする(キーと食い違う実装があっても、ターゲットが受けるのは FULL_PATH)。無ければ親のパスとキーから作る
     const address = attrs.FULL_PATH ?? path
     const children = attrs.CONTENTS
+    const description = attrs.DESCRIPTION === undefined ? null : attrs.DESCRIPTION.slice(0, OSCQUERY.MAX_DESCRIPTION_CHARS)
     if (address !== '/' && (attrs.TYPE !== undefined || children === undefined)) {
       methods.push({
         address,
         type: attrs.TYPE ?? null,
         access: attrs.ACCESS ?? null,
-        description: attrs.DESCRIPTION === undefined ? null : attrs.DESCRIPTION.slice(0, OSCQUERY.MAX_DESCRIPTION_CHARS),
+        description,
         extendedType: normalizeExtendedType(attrs.EXTENDED_TYPE),
         range: normalizeRange(attrs.RANGE),
       })
+    } else if (address !== '/' && description !== null && description !== '') {
+      containers.push({ address, description })
     }
     if (children === undefined) continue
     // 並びを保つため逆順に積む
@@ -167,7 +192,7 @@ export function parseOscQueryNamespace(raw: unknown): NamespaceResult {
       stack.push({ node: child, path: address === '/' ? `/${key}` : `${address}/${key}`, depth: depth + 1 })
     }
   }
-  return { ok: true, methods }
+  return { ok: true, methods, containers }
 }
 
 function normalizeExtendedType(raw: unknown): string[] | null {
@@ -247,8 +272,11 @@ export function paletteKindOf(method: OscQueryMethod): { ok: true; kind: Palette
   return { ok: false, reason: result.reason === 'invalid-address' ? 'invalid-address' : 'unsupported-type' }
 }
 
-/** 取り出したメソッドからパレットを作る。書けるもの(ACCESS が 2 か 3)だけを載せる */
-export function buildPalette(methods: readonly OscQueryMethod[]): Palette {
+/**
+ * 取り出したメソッドからパレットを作る。書けるもの(ACCESS が 2 か 3)だけを載せる。containers を渡すと、載せた項目を下に含む
+ * ノードの説明(descriptions)も添える(D-179)
+ */
+export function buildPalette(methods: readonly OscQueryMethod[], containers: readonly OscQueryContainer[] = []): Palette {
   const items: PaletteItem[] = []
   const unsupported: PaletteUnsupported[] = []
   let dropped = 0
@@ -285,5 +313,32 @@ export function buildPalette(methods: readonly OscQueryMethod[]): Palette {
       hold: method.access === 3,
     })
   }
-  return { items, unsupported, dropped }
+  return { items, unsupported, dropped, descriptions: ancestorDescriptions(items, methods, containers) }
+}
+
+/**
+ * 項目を下に含むノード(祖先)の説明。入れ物でも、読むだけのメソッドでもよい(行のノードに値を持たせる実装もある)。
+ * 項目そのものの説明は項目が運ぶので載せない。説明の無いノード・名前空間の全部の入れ物は載せない(フレームを膨らませない)
+ */
+function ancestorDescriptions(items: readonly PaletteItem[], methods: readonly OscQueryMethod[], containers: readonly OscQueryContainer[]): PaletteDescription[] {
+  const known = new Map<string, string>()
+  for (const node of [...containers, ...methods]) {
+    if (node.description !== null && node.description !== '' && !known.has(node.address)) known.set(node.address, node.description)
+  }
+  if (known.size === 0) return []
+  const itemAddresses = new Set(items.map(item => item.address))
+  const seen = new Set<string>()
+  const descriptions: PaletteDescription[] = []
+  for (const item of items) {
+    for (let cut = item.address.lastIndexOf('/'); cut > 0; cut = item.address.lastIndexOf('/', cut - 1)) {
+      const ancestor = item.address.slice(0, cut)
+      if (seen.has(ancestor)) break
+      seen.add(ancestor)
+      const description = known.get(ancestor)
+      if (description === undefined || itemAddresses.has(ancestor)) continue
+      if (descriptions.length >= OSCQUERY.MAX_DESCRIBED_NODES) return descriptions
+      descriptions.push({ address: ancestor, description })
+    }
+  }
+  return descriptions
 }

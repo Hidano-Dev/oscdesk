@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 import { DESTINATIONS, NETWORK_SETTINGS, OSC_BATCH, SENT_LOG } from './limits'
 import { hasLoneSurrogate } from './osc-pad'
-import { OSCQUERY, PaletteItemSchema, PaletteUnsupportedSchema } from './oscquery'
+import { OSCQUERY, PaletteDescriptionSchema, PaletteItemSchema, PaletteUnsupportedSchema } from './oscquery'
 import { PAD_DOCUMENT, PadDocumentSchema, PadValueSchema } from './pad-document'
 import { PadDocumentEditSchema } from './pad-document-edit'
 import { PROJECT_FILE, ProjectFileSchema } from './project-file'
@@ -418,7 +418,9 @@ const DeliveryFrameSchema = strictObject({
 // id はターゲットの印(mDNS はインスタンス名、設定は host:port)。host は HTTP を取ったアドレスで、送り先も host:oscPort
 // (OSC_IP は使わない)。oscPort は HOST_INFO の OSC_PORT(読めなければ null)。pathEvents は WebSocket で PATH_* を受けているか。
 // status は loading(読み込み中)/ ready(読めた)/ error(読めなかった。error に理由)。palette は書けるノード(ACCESS 2・3)だけ。
-// unsupported は書けるが部品にできないノード、dropped は上限で載せなかった件数。mdns は発見の状態(off は無効・failed は起動できなかった)
+// unsupported は書けるが部品にできないノード、dropped は上限で載せなかった件数。mdns は発見の状態(off は無効・failed は起動できなかった)。
+// descriptions は palette の項目を下に含むノード(表の行のノードなど)の DESCRIPTION で、ターゲットが持つ行の表示名に使う(D-179)。
+// 古いブリッジ・手で組んだフレームには無いので省略を許す(無ければ説明が無いのと同じ)
 const OscQueryTargetSchema = strictObject({
   id: z.string().min(1).max(320),
   source: z.enum(['mdns', 'config']),
@@ -433,6 +435,7 @@ const OscQueryTargetSchema = strictObject({
   fetchedAt: z.string().datetime({ offset: true }).nullable(),
   palette: z.array(PaletteItemSchema).max(OSCQUERY.MAX_PALETTE_ITEMS),
   unsupported: z.array(PaletteUnsupportedSchema).max(OSCQUERY.MAX_UNSUPPORTED_ITEMS),
+  descriptions: z.array(PaletteDescriptionSchema).max(OSCQUERY.MAX_DESCRIBED_NODES).optional(),
   dropped: z.number().int().min(0),
 })
 export type OscQueryTargetView = z.infer<typeof OscQueryTargetSchema>
