@@ -73,6 +73,40 @@ describe('createNamedJsonStore', () => {
     expect(fs.readdirSync(path.join(dir, '.backups'))).toHaveLength(20)
   })
 
+  it('keeps every backup written in the same millisecond and prunes the oldest by time and number (HID-569)', () => {
+    let clock = Date.UTC(2026, 11, 10, 15, 0, 0)
+    const store = storeAt({ now: () => clock })
+    const backups = () => fs.readdirSync(path.join(dir, '.backups')).sort()
+    const content = (file: string) => (JSON.parse(fs.readFileSync(path.join(dir, '.backups', file), 'utf8')) as { rows: number }).rows
+    store.save('stage', { ...SAMPLE_PAD, rows: 2 })
+    store.save('stage', { ...SAMPLE_PAD, rows: 3 })
+    // 保存の直後の削除: 同じミリ秒の 2 回目の退避は番号付きの別の名前になり、先の退避(rows: 2)を上書きしない
+    expect(store.remove('stage').ok).toBe(true)
+    expect(backups()).toEqual(['stage.20261210T150000000Z-1.json', 'stage.20261210T150000000Z.json'])
+    expect(content('stage.20261210T150000000Z.json')).toBe(2)
+    expect(content('stage.20261210T150000000Z-1.json')).toBe(3)
+
+    // 上限を超えたら、文字列の並びでなく日時と番号の古い順に消す(-10 は -2 より新しい。番号の無いものが同じミリ秒で最も古い)
+    for (let rows = 4; rows < 4 + 11; rows += 1) store.save('stage', { ...SAMPLE_PAD, rows: Math.min(rows, 8) })
+    expect(backups()).toHaveLength(12)
+    expect(backups()).toContain('stage.20261210T150000000Z-11.json')
+    clock += 1
+    for (let i = 0; i < 8; i += 1) store.save('stage', SAMPLE_PAD)
+    expect(backups()).toHaveLength(20)
+    expect(backups()).toContain('stage.20261210T150000000Z.json')
+    store.save('stage', SAMPLE_PAD)
+    store.save('stage', SAMPLE_PAD)
+    store.save('stage', SAMPLE_PAD)
+    const kept = backups()
+    expect(kept).toHaveLength(20)
+    expect(kept).not.toContain('stage.20261210T150000000Z.json')
+    expect(kept).not.toContain('stage.20261210T150000000Z-1.json')
+    expect(kept).not.toContain('stage.20261210T150000000Z-2.json')
+    expect(kept).toContain('stage.20261210T150000000Z-3.json')
+    expect(kept).toContain('stage.20261210T150000000Z-10.json')
+    expect(kept).toContain('stage.20261210T150000001Z-8.json')
+  })
+
   it('rejects an invalid document without touching the existing file', () => {
     const store = storeAt()
     store.save('stage', SAMPLE_PAD)
