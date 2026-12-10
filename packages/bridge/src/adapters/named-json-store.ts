@@ -14,6 +14,8 @@ const BACKUPS_PER_NAME = 20
 // 同じミリ秒の退避に足す番号の上限。届くのは時計が止まったときくらいなので、そのときは退避できないとして保存・削除を断る
 const MAX_BACKUP_SEQUENCE = 999
 const FILE_EXTENSION = '.json'
+// backupStamp が作る退避の日時の形(listBackups が読む名前の日時の部分)
+const BACKUP_STAMP = /^\d{8}T\d{9}Z$/
 
 export function createNamedJsonStore<T>(options: {
   dir: string
@@ -139,12 +141,19 @@ export function createNamedJsonStore<T>(options: {
   // 今の内容を .backups へ退避し、名前ごとの上限を超えた古いものを消す
   function backup(target: string, name: string): void {
     fs.mkdirSync(backupDir, { recursive: true })
-    const stamp = backupStamp(now())
+    const mine = listBackups(backupDir, name)
+    // 上限を超えた分は名前の日時の古い順に消すので、時計が戻った(NTP の補正・手で時刻を直した)後の退避に今の時刻を付けると
+    // 最も古く並び、書いたそばから消えて上書きの直前の内容が残らない(HID-571)。最も新しい退避より前の時刻なら、
+    // その 1 ミリ秒後の時刻を付けて、名前の並びが書いた順と一致するようにする(名前の時刻は実際の時刻より進むが、退避を失うよりよい)。
+    // 番号でなくミリ秒を進めるのは、戻った幅が大きいと同じミリ秒の番号の上限に届いて保存を断ってしまうため。D-186
+    const newest = mine.reduce<string | undefined>((latest, entry) => (latest === undefined || entry.stamp > latest ? entry.stamp : latest), undefined)
+    const current = backupStamp(now())
+    const stamp = newest === undefined || current >= newest ? current : stampAfter(newest)
     // 同じミリ秒に 2 回退避すると(保存の直後の削除など)同じ名前になり、先の退避を黙って上書きして
     // その前の版が消える(HID-569)。同じミリ秒の退避があれば、その最大の番号の次を付ける。空いた最小の番号を使うと、
     // 上限を超えて消した後の空き(番号なし・-1 …)に新しい退避が入り、並べると最も古く見えてすぐに消されてしまう。
     // COPYFILE_EXCL で書くので、数えてから書くまでの間に別の書き手が同じ名前を作っても上書きしない
-    const existing = listBackups(backupDir, name).filter(entry => entry.stamp === stamp)
+    const existing = mine.filter(entry => entry.stamp === stamp)
     let sequence = existing.length === 0 ? 0 : Math.max(...existing.map(entry => entry.sequence)) + 1
     for (;;) {
       if (sequence > MAX_BACKUP_SEQUENCE) {
@@ -183,6 +192,14 @@ export function createNamedJsonStore<T>(options: {
 function backupStamp(timestamp: number): string {
   // 秒までだと続けての保存で衝突するので、ミリ秒まで入れる(同じミリ秒の 2 回目からは backup が番号を足す。HID-569)
   return new Date(timestamp).toISOString().replace(/[-:]/g, '').replace('.', '')
+}
+
+// stamp の 1 ミリ秒後の日時。手で置いた名前(00 月・00 日など)は Date.UTC が繰り下げて前の日時になり、9999 年の末は
+// listBackups の形から外れる。そのときは同じ日時を返し、backup が番号を足して後ろに並べる(前に並べて消さないため)
+function stampAfter(stamp: string): string {
+  const part = (start: number, end: number) => Number(stamp.slice(start, end))
+  const next = backupStamp(Date.UTC(part(0, 4), part(4, 6) - 1, part(6, 8), part(9, 11), part(11, 13), part(13, 15), part(15, 18)) + 1)
+  return BACKUP_STAMP.test(next) && next > stamp ? next : stamp
 }
 
 function listBackups(backupDir: string, name: string): { file: string; stamp: string; sequence: number }[] {

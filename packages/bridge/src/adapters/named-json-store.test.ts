@@ -129,6 +129,46 @@ describe('createNamedJsonStore', () => {
     expect(read.ok && read.value.widgets[0]?.label).toBe('v30')
   })
 
+  it('keeps the backups written after the clock moves backwards and prunes in the order they were written (HID-571)', () => {
+    let clock = Date.UTC(2026, 11, 10, 10, 0, 0)
+    const store = storeAt({ now: () => clock })
+    const backupsDir = path.join(dir, '.backups')
+    const version = (n: number) => ({ ...SAMPLE_PAD, widgets: [{ ...SAMPLE_PAD.widgets[0], label: `v${String(n)}` }] })
+    const labels = () => fs.readdirSync(backupsDir).map(file => (JSON.parse(fs.readFileSync(path.join(backupsDir, file), 'utf8')) as { widgets?: { label: string }[] }).widgets?.[0]?.label)
+    // 10:00:00〜10:00:20 の保存で、v1〜v20 の 20 件の退避ができる
+    for (let n = 1; n <= 21; n += 1) {
+      store.save('stage', version(n))
+      clock += 1000
+    }
+    expect(fs.readdirSync(backupsDir)).toHaveLength(20)
+    expect(fs.readdirSync(backupsDir)).toContain('stage.20261210T100020000Z.json')
+
+    // 時計が 09:59:00 に戻る。戻った後の退避は最も新しい退避の 1 ミリ秒後の名前になり、書いたそばから消されない
+    clock = Date.UTC(2026, 11, 10, 9, 59, 0)
+    expect(store.save('stage', version(22)).ok).toBe(true)
+    expect(fs.readdirSync(backupsDir)).toContain('stage.20261210T100020001Z.json')
+    expect(labels()).toContain('v21')
+    expect(labels()).not.toContain('v1')
+    clock += 1000
+    expect(store.save('stage', version(23)).ok).toBe(true)
+    expect(fs.readdirSync(backupsDir)).toContain('stage.20261210T100020002Z.json')
+    expect(labels()).toEqual(expect.arrayContaining(['v21', 'v22']))
+    expect(labels()).not.toContain('v2')
+    expect(fs.readdirSync(backupsDir)).toHaveLength(20)
+
+    // 時計が最も新しい退避を追い越したら、また今の時刻で名前を付ける
+    clock = Date.UTC(2026, 11, 10, 10, 1, 0)
+    store.save('stage', version(24))
+    expect(fs.readdirSync(backupsDir)).toContain('stage.20261210T100100000Z.json')
+    expect(labels()).toEqual(expect.arrayContaining(['v21', 'v22', 'v23']))
+
+    // 最も新しい退避の名前が日時として読めない(手で置いた 00 月)なら、1 ミリ秒後を作らず同じ日時に番号を足して後ろに並べる
+    fs.writeFileSync(path.join(backupsDir, 'stage.20270010T000000000Z.json'), '{}\n')
+    expect(store.save('stage', version(25)).ok).toBe(true)
+    expect(fs.readdirSync(backupsDir)).toContain('stage.20270010T000000000Z-1.json')
+    expect(labels()).toContain('v24')
+  })
+
   it('rejects an invalid document without touching the existing file', () => {
     const store = storeAt()
     store.save('stage', SAMPLE_PAD)
