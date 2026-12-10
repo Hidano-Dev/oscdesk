@@ -292,6 +292,13 @@ describe('pad held values (D-169)', () => {
 })
 
 describe('UI-managed rows and values sent with a table action (HID-557)', () => {
+  it('refuses a sendValues action whose messages exceed the bundle message limit', () => {
+    const keys = Array.from({ length: 300 }, (_, index) => `k${String(index)}`)
+    const values = adopted(pad([{ ...TABLE, rows: { source: 'ui', keys: keys.map(key => ({ key, label: '' })) }, actions: [{ id: 'all', label: '', scope: 'all', address: 'go', args: [], sendValues: true }] }]))
+    for (const key of keys) commit(values.setCell('members', key, 'active', true))
+    expect(values.actionMessages('members', 'all', undefined)).toEqual({ ok: false, reason: 'too-many-messages: 600 (limit 512)' })
+  })
+
   const withRows = (keys: string[], extra: Record<string, unknown> = {}) => pad([{ ...TABLE, rows: { ...TABLE.rows, keys: keys.map(key => ({ key, label: key })) }, ...extra }])
   const keyList = (...keys: string[]) => ({ address: '/member/keys', args: keys.map(value => ({ type: 's', value })) })
 

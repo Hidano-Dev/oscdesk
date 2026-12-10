@@ -551,13 +551,13 @@ describe('OSC pad presses (D-080)', () => {
     ])
   })
 
-  it('sends one message at a time when the action has more messages than a bundle may carry (HID-557)', () => {
+  it('refuses an action with more messages than a bundle may carry, sending none of them (HID-557)', () => {
     const sendBundleFn = vi.fn().mockReturnValue({ ok: true, bytes: 64, messageCount: 2 })
     const { core, sendFn } = makeCore({ sendBundleFn, logInfo: vi.fn() })
     const many = Array.from({ length: OSC_BATCH.MAX_MESSAGES + 1 }, (_, index) => ({ address: `/mb/k${String(index)}/on`, args: [{ type: 'T' as const }] }))
-    expect(core.firePadBundle(many)).toEqual({ ok: true })
+    expect(core.firePadBundle(many)).toEqual({ ok: false, reason: 'too-many-messages: 513 (limit 512)' })
     expect(sendBundleFn).not.toHaveBeenCalled()
-    expect(sendFn).toHaveBeenCalledTimes(many.length)
+    expect(sendFn).not.toHaveBeenCalled()
   })
 
   it('refuses a bundle with a reserved address without sending any of it (HID-557)', () => {

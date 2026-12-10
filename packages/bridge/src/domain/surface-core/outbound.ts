@@ -100,16 +100,17 @@ export function outboundPart(core: Core): OutboundPart {
   /**
    * パッドの表の sendValues のアクション(HID-557)。値とトリガを 1 データグラムで届け、値を取りこぼしたままトリガが効く
    * 隙を無くす(D-073・D-074 の 1 bundle と同じ考え)。1 データグラムに収まらない・bundle を送れない宛先へは、並びを保って
-   * 1 つずつ送る(値 → 決まった値の順は守る)。まとめ送りの件数の上限(512 件。D-050)を超えるときも 1 つずつ送る(バイト数だけを
-   * 見ると、上限を超える件数の bundle を受け口が丸ごと捨て、トリガも効かない)。予約アドレスは 1 つでも含めば何も送らない(firePad と同じ)
+   * 1 つずつ送る(値 → 決まった値の順は守る)。まとめ送りの件数の上限(512 件。D-050)を超える並びは送らずに断る(上限を超える件数の
+   * bundle は受け口が丸ごと捨て、1 つずつ同期的に撒くと受け側のバッファがあふれる)。予約アドレスは 1 つでも含めば何も送らない(firePad と同じ)
    */
   const firePadBundle = (messages: readonly { address: string; args: readonly OscArg[] }[], origin: 'pad' | 'ui' = 'pad'): { ok: true } | { ok: false; reason: string } => {
     const internal = messages.find(message => isInternalAddress(message.address))
     if (internal !== undefined) return { ok: false, reason: `internal-address: ${internal.address}` }
+    if (messages.length > OSC_BATCH.MAX_MESSAGES) return { ok: false, reason: `too-many-messages: ${String(messages.length)} (limit ${String(OSC_BATCH.MAX_MESSAGES)})` }
     const sendEach = (to: readonly UnityRuntimeTarget[]) => {
       for (const message of messages) sendLogged(origin, to, message.address, ...message.args)
     }
-    if (messages.length < 2 || messages.length > OSC_BATCH.MAX_MESSAGES || deps.sendBundleFn === undefined) {
+    if (messages.length < 2 || deps.sendBundleFn === undefined) {
       sendEach(core.targets)
       return { ok: true }
     }

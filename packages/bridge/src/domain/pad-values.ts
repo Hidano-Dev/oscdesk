@@ -4,6 +4,7 @@ import {
   PROJECT_FILE,
   hasLoneSurrogate,
   isHoldingWidget,
+  OSC_BATCH,
   padTargetRowKeys,
   padTargetRows,
   type OscArg,
@@ -511,7 +512,11 @@ export function createPadValues(): PadValues {
           if (converted.ok) messages.push({ address: cell.address, args: converted.args })
         }
       }
-      return { ok: true, messages: [...messages, ...fixed], bundle: true, keyList: list !== null }
+      const all = [...messages, ...fixed]
+      // まとめ送りの件数の上限(512 件。D-050)を超える並びは断る。1 つずつに切り替えて送ると、1 回の押下で 1 万件を超える
+      // メッセージを同期的に撒き、受け側のソケットのバッファがあふれて値が落ちる(同期が間をおいて送るのと同じ理由。PR #191 のレビュー)
+      if (all.length > OSC_BATCH.MAX_MESSAGES) return { ok: false, reason: `too-many-messages: ${String(all.length)} (limit ${String(OSC_BATCH.MAX_MESSAGES)})` }
+      return { ok: true, messages: all, bundle: true, keyList: list !== null }
     },
 
     resendMessages() {
