@@ -5,6 +5,7 @@ import {
   PAD_RELATIVE_ADDRESS_PATTERN,
   PAD_ROW_KEY_PATTERN,
   PadDocumentStoredSchema,
+  padColumnDefaultProblem,
   padWidgetFromNode,
   widgetCells,
   type PadArg,
@@ -71,7 +72,21 @@ export function applyPadDocumentEdit(draft: unknown, edit: PadDocumentEdit): Pad
     if (error instanceof PadEditError) return { ok: false, detail: error.message }
     throw error
   }
-  return validate(candidate)
+  return validate(withoutStaleDefaults(candidate))
+}
+
+/**
+ * 欄の型・値域・候補を変えて合わなくなった初めの値(HID-557)を外す。外さないと、型を i から f に変える・範囲を狭めるだけの
+ * 編集が「パッドとして不正」で断られ、初めの値を消す手段の無い画面では編集が進まない
+ */
+function withoutStaleDefaults(pad: PadDocument): PadDocument {
+  for (const widget of pad.widgets) {
+    if (widget.kind !== 'table') continue
+    for (const column of widget.columns) {
+      if (column.default !== undefined && padColumnDefaultProblem(column) !== null) delete column.default
+    }
+  }
+  return pad
 }
 
 function applyEdit(pad: PadDocument, edit: PadDocumentEdit): PadDocument {

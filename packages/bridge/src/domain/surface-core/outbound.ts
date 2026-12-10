@@ -15,6 +15,7 @@ export interface OutboundPart {
   rejectBatch(clientId: ClientId, detail: string): void
   sendBatch(messages: { address: string; args: OscArg[] }[], clientId: ClientId, holder: string | undefined): void
   firePad(address: string, args: readonly OscArg[], origin?: 'pad' | 'ui'): { ok: true } | { ok: false; reason: string }
+  firePadBundle(messages: readonly { address: string; args: readonly OscArg[] }[], origin?: 'pad' | 'ui'): { ok: true } | { ok: false; reason: string }
   sendSync(to: SyncTarget, reason: SyncReason, current: () => readonly { address: string; args: readonly OscArg[] }[] | null, onComplete?: () => void): void
 }
 
@@ -93,6 +94,41 @@ export function outboundPart(core: Core): OutboundPart {
     if (isInternalAddress(address)) return { ok: false, reason: `internal-address: ${address}` }
     // パッドの値の部品の保持値は pad-manager が持つ(D-169)
     sendToAllTargets(origin, address, ...args)
+    return { ok: true }
+  }
+
+  /**
+   * パッドの表の sendValues のアクション(HID-557)。値とトリガを 1 データグラムで届け、値を取りこぼしたままトリガが効く
+   * 隙を無くす(D-073・D-074 の 1 bundle と同じ考え)。1 データグラムに収まらない・bundle を送れない宛先へは、並びを保って
+   * 1 つずつ送る(値 → 決まった値の順は守る)。予約アドレスは 1 つでも含めば何も送らない(firePad と同じ)
+   */
+  const firePadBundle = (messages: readonly { address: string; args: readonly OscArg[] }[], origin: 'pad' | 'ui' = 'pad'): { ok: true } | { ok: false; reason: string } => {
+    const internal = messages.find(message => isInternalAddress(message.address))
+    if (internal !== undefined) return { ok: false, reason: `internal-address: ${internal.address}` }
+    const sendEach = (to: readonly UnityRuntimeTarget[]) => {
+      for (const message of messages) sendLogged(origin, to, message.address, ...message.args)
+    }
+    if (messages.length < 2 || deps.sendBundleFn === undefined) {
+      sendEach(core.targets)
+      return { ok: true }
+    }
+    const bundled: UnityRuntimeTarget[] = []
+    const unbundled: UnityRuntimeTarget[] = []
+    for (const target of core.targets) {
+      const result = deps.sendBundleFn(target.host, target.sendPort, messages)
+      if (result.ok) bundled.push(target)
+      else unbundled.push(target)
+    }
+    if (bundled.length > 0) {
+      deps.onSent?.({ origin, targets: bundled.map(target => target.name), messages: messages.map(message => ({ address: message.address, args: [...message.args] })), batch: true })
+      for (const target of bundled) {
+        for (const message of messages) {
+          core.delivery.noteSent(target.name, message.address)
+          core.diagnostics?.recordOutgoing?.(message.address, message.args, target.host, target.sendPort)
+        }
+      }
+    }
+    if (unbundled.length > 0) sendEach(unbundled)
     return { ok: true }
   }
 
@@ -305,7 +341,7 @@ export function outboundPart(core: Core): OutboundPart {
     step(true)
   }
 
-  return { sendMessage, sendLogged, sendToAllTargets, rejectBatch, sendBatch, firePad, sendSync }
+  return { sendMessage, sendLogged, sendToAllTargets, rejectBatch, sendBatch, firePad, firePadBundle, sendSync }
 }
 
 // 同期で送った引数と今の値が同じか。届く形(型タグと値)で比べる(i の 1 と T は別物。b はバイト列で比べる)

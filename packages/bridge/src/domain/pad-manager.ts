@@ -15,13 +15,15 @@ import { describeLockRef } from './lock-manager'
 import { formatStoreError, type NamedJsonStore } from './named-store'
 import { applyPadDocumentEdit, type PadDocumentEditResult } from './pad-document-editor'
 import { resendTargetKey, type PadResendSettings } from './pad-resend'
-import { createPadValues, padArgsToOsc, withAddresses, type PadValueEntries, type PersistedPadValues } from './pad-values'
+import { createPadValues, padArgsToOsc, uiRowChanges, withAddresses, type PadValueEntries, type PersistedPadValues } from './pad-values'
 
 type ClientId = string
 type LogFn = (message?: unknown, ...optionalParams: unknown[]) => void
 
 /** 全宛先へ 1 メッセージ送る。origin は送信ログ(D-067)の契機。送れなければ理由を返す */
 export type FirePad = (address: string, args: readonly OscArg[], origin?: 'pad' | 'ui') => { ok: true } | { ok: false; reason: string }
+/** 全宛先へ並びを保って送る。1 データグラムに収まれば 1 つの bundle、収まらなければ順に 1 つずつ(HID-557) */
+export type FirePadBundle = (messages: readonly { address: string; args: readonly OscArg[] }[], origin?: 'pad' | 'ui') => { ok: true } | { ok: false; reason: string }
 
 /** 同期(自動の再送と手動の同期)の送り先 1 台。name は宛先名、host と port は実際に送る先 */
 export interface SyncTarget {
@@ -90,6 +92,8 @@ export function createPadManager(deps: {
   activeStore: PadActiveStore
   publish: (frame: DownstreamFrame, target?: ClientId) => void
   fire: FirePad
+  /** sendValues の表のアクションの送信(HID-557)。省くと fire で順に送る */
+  fireBundle?: FirePadBundle
   /** 保持値の保存先。省くと保存も復元もしない */
   valuesStore?: PadValuesStore
   /** 自動の再送の設定(D-165)。省くと自動の再送をしない */
@@ -146,8 +150,39 @@ export function createPadManager(deps: {
     if (active !== null) deps.valuesStore?.save(active.name, values.snapshot())
   }
 
+  /**
+   * 同じパッドの採用し直しで UI で管理する行が変わったら、ターゲットへ知らせる(HID-557)。行の一覧が変わった表は keysAddress へ
+   * 今の一覧を 1 メッセージ送り(同期の合図は付けない。行を消したことを次の同期まで知らないままにしない)、足した行は初めの値
+   * (default)のある欄を保持値に入れて送る。送れた値だけを保持値に入れる(操作の値と同じ)。保持値が変わったかを返す
+   */
+  const announceRowChanges = (previous: PadDocument, pad: PadDocument): boolean => {
+    const changes = uiRowChanges(previous, pad)
+    for (const message of changes.keyLists) {
+      const sent = deps.fire(message.address, message.args, 'pad')
+      if (!sent.ok) logWarn('(WARN, BRIDGE)', `Row list of pad "${active?.name ?? ''}" not sent to ${message.address}: ${sent.reason}`)
+    }
+    let changed = false
+    for (const { widget, key } of changes.added) {
+      const table = pad.widgets.find(candidate => candidate.id === widget)
+      if (table?.kind !== 'table') continue
+      for (const column of table.columns) {
+        if (column.default === undefined) continue
+        const result = values.setCell(widget, key, column.id, column.default)
+        const sent = result.ok ? deps.fire(result.address, result.args, 'pad') : result
+        if (!sent.ok) {
+          logWarn('(WARN, BRIDGE)', `Default of ${widget}[${key}].${column.id} not sent: ${sent.reason}`)
+          continue
+        }
+        if (result.ok && result.commit().changed) changed = true
+      }
+    }
+    return changed
+  }
+
   /** imported はプロジェクトの取り込みの値(今の値・保存した値の代わりに当て、保存し直す)。戻り値は捨てた値の数 */
   const adopt = (name: string, pad: PadDocument, persist: boolean, imported?: PersistedPadValues): number => {
+    // 行の変化を知らせるのは同じパッドの採用し直し(保存)だけ。別のパッドへの切り替えは行を足す操作ではなく、取り込みは送らない
+    const previous = imported === undefined && active?.name === name ? active.pad : null
     // 同じパッドの採用し直し(上書き保存・編集の保存)は今の値を、別のパッドへの切り替えはそのパッドの保存した値を当てる
     const from = imported ?? (active?.name === name ? values.snapshot() : deps.valuesStore?.load(name) ?? { widgets: [], rows: [] })
     revision += 1
@@ -155,12 +190,13 @@ export function createPadManager(deps: {
     const dropped = values.adopt(pad, from)
     lastOperatedAt.clear()
     warnedMismatch.clear()
+    const defaulted = previous !== null && announceRowChanges(previous, pad)
     if (dropped > 0) {
       // 部品を消した・アドレスや型を変えた・行を消したパッドでは、もう当たらない値を捨てて保存し直す
       logInfo('(INFO, BRIDGE)', `Dropped ${String(dropped)} held pad value(s) that no longer fit pad "${name}".`)
     }
     // 取り込んだ値は、捨てたものが無くてもファイルの値で保存し直す(前の保存の値を残さない)
-    if (dropped > 0 || imported !== undefined) persistValues()
+    if (dropped > 0 || imported !== undefined || defaulted) persistValues()
     // 取り込みは保持値を外から置き換えるので、UI に送信待ちの古い操作を捨てさせる(同じ内容のパッドでは画面を作り直さないため、
     // 捨てないと間引きの送信・入力欄の blur が取り込み前の値を新しい版で送る)。印は文書に載せる。値の全量に載せると、文書と値の
     // 全量の間に入った送信が新しい版で通る(PR #187 のレビュー)
@@ -377,6 +413,11 @@ export function createPadManager(deps: {
           const locked = lockRejection(planned.messages.flatMap(message => refsOf(message.address, message.args)), clientId, undefined)
           if (locked !== null) {
             deps.publish({ v: 1, type: 'notice', level: 'error', code: 'locked', detail: locked }, clientId)
+            return true
+          }
+          if (planned.bundle && deps.fireBundle !== undefined) {
+            const result = deps.fireBundle(planned.messages, 'pad')
+            if (!result.ok) reject(clientId, 'pad-action-rejected', result.reason)
             return true
           }
           for (const message of planned.messages) {

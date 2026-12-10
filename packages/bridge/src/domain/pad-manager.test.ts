@@ -8,7 +8,7 @@ import { migrateOscPadV1, OSC_PAD, PadDocumentStoredSchema, repairPadDocument, u
 
 import { createPadActiveFile } from '../adapters/pad-active-file'
 import { createNamedJsonStore } from '../adapters/named-json-store'
-import { createPadManager, type FirePad } from './pad-manager'
+import { createPadManager, type FirePad, type FirePadBundle } from './pad-manager'
 import { createPadResendSettings, type PadResendState } from './pad-resend'
 import type { PersistedPadValues } from './pad-values'
 
@@ -591,4 +591,104 @@ describe('sync and pad adoption (D-169)', () => {
     expect(current()).toBeNull()
   })
 
+})
+describe('UI-managed rows reach the target when a pad is saved, and sendValues actions (HID-557)', () => {
+  const tablePad = (keys: string[], extra: Record<string, unknown> = {}) => ({
+    format: 'oscdesk-pad', version: 2, rows: 2, columns: 2,
+    widgets: [{
+      id: 'mb', kind: 'table', row: 0, column: 0, columnSpan: 2, label: '', address: '/mb',
+      rows: { source: 'ui', keys: keys.map(key => ({ key, label: key })), max: 4, keysAddress: '/mb/keys' },
+      columns: [
+        { id: 'host', kind: 'text', label: '', address: 'host', type: 's', default: '127.0.0.1' },
+        { id: 'port', kind: 'number', label: '', address: 'port', type: 'i', min: 1, max: 65535, default: 7000, resend: false },
+        { id: 'on', kind: 'toggle', label: '', address: 'on', type: 'T' },
+      ],
+      actions: [{ id: 'apply', label: 'Apply', scope: 'all', address: 'apply', args: [{ type: 'T' }], sendValues: true }],
+      ...extra,
+    }],
+  })
+
+  function setupRows() {
+    const publish = vi.fn<(frame: DownstreamFrame, target?: string) => void>()
+    const fire = vi.fn<FirePad>(() => ({ ok: true }))
+    const fireBundle = vi.fn<FirePadBundle>(() => ({ ok: true }))
+    const saved = new Map<string, PersistedPadValues>()
+    const valuesStore = { load: (name: string) => saved.get(name) ?? null, save: (name: string, values: PersistedPadValues) => saved.set(name, values) }
+    const store = createNamedJsonStore({ dir, schema: PadDocumentStoredSchema, upgrade: upgradePadDocument, logInfo: vi.fn() })
+    const manager = createPadManager({
+      store, activeStore: createPadActiveFile({ dir, fs }), publish, fire, fireBundle, valuesStore, logInfo: vi.fn(), logWarn: vi.fn(), epoch: 'run1',
+    })
+    const save = (pad: unknown, name = 'live') => manager.handleUiFrame({ v: 1, type: 'osc.padSave', name, pad } as UpstreamFrame, 'c1')
+    return { manager, publish, fire, fireBundle, saved, save }
+  }
+  const sentTo = (fire: ReturnType<typeof setupRows>['fire']) => fire.mock.calls.map(([address, args]) => [address, args])
+
+  it('does not send anything when a pad is first adopted (switching pads is not adding rows)', () => {
+    const { fire, save } = setupRows()
+    save(tablePad(['a']))
+    expect(fire).not.toHaveBeenCalled()
+  })
+
+  it('sends the new key list and the defaults of an added row right after the save, and holds the defaults', () => {
+    const { fire, save, saved, publish } = setupRows()
+    save(tablePad(['a']))
+    publish.mockClear()
+    save(tablePad(['a', 'b']))
+    expect(sentTo(fire)).toEqual([
+      ['/mb/keys', [{ type: 's', value: 'a' }, { type: 's', value: 'b' }]],
+      ['/mb/b/host', [{ type: 's', value: '127.0.0.1' }]],
+      ['/mb/b/port', [{ type: 'i', value: 7000 }]],
+    ])
+    expect(saved.get('live')?.rows).toEqual([
+      { widget: 'mb', key: 'b', column: 'host', address: '/mb/b/host', value: '127.0.0.1' },
+      { widget: 'mb', key: 'b', column: 'port', address: '/mb/b/port', value: 7000 },
+    ])
+    // 画面へ配る全量の保持値にも初めの値が載る
+    const full = publish.mock.calls.map(([frame]) => frame).find(frame => frame.type === 'osc.padValues')
+    expect(full).toMatchObject({ full: true, rows: [{ widget: 'mb', key: 'b', column: 'host', value: '127.0.0.1' }, { widget: 'mb', key: 'b', column: 'port', value: 7000 }] })
+  })
+
+  it('sends only the key list when a row is removed or the rows are reordered, and nothing for a label change', () => {
+    const { fire, save } = setupRows()
+    save(tablePad(['a', 'b']))
+    save(tablePad(['b']))
+    save(tablePad(['b', 'c']))
+    fire.mockClear()
+    save(tablePad(['c', 'b']))
+    expect(sentTo(fire)).toEqual([['/mb/keys', [{ type: 's', value: 'c' }, { type: 's', value: 'b' }]]])
+    fire.mockClear()
+    const relabeled = tablePad(['c', 'b'])
+    relabeled.widgets[0]!.rows.keys[0]!.label = 'renamed'
+    save(relabeled)
+    expect(fire).not.toHaveBeenCalled()
+  })
+
+  it('keeps an existing pad without defaults as it was: added rows get no values', () => {
+    const { fire, save, saved } = setupRows()
+    const plain = (keys: string[]) => {
+      const pad = tablePad(keys)
+      pad.widgets[0]!.columns = pad.widgets[0]!.columns.map(({ default: _default, ...column }) => column) as typeof pad.widgets[0]['columns']
+      return pad
+    }
+    save(plain(['a']))
+    save(plain(['a', 'b']))
+    expect(sentTo(fire)).toEqual([['/mb/keys', [{ type: 's', value: 'a' }, { type: 's', value: 'b' }]]])
+    expect(saved.get('live')?.rows ?? []).toEqual([])
+  })
+
+  it('sends the held resend values and then the fixed values of a sendValues action as one bundle', () => {
+    const { manager, fire, fireBundle, save } = setupRows()
+    save(tablePad([]))
+    save(tablePad(['a']))
+    manager.handleUiFrame({ v: 1, type: 'osc.padSetCell', name: 'live', version: 'run1-2', widget: 'mb', key: 'a', column: 'on', value: true } as UpstreamFrame, 'c1')
+    fire.mockClear()
+    manager.handleUiFrame({ v: 1, type: 'osc.padAction', name: 'live', version: 'run1-2', widget: 'mb', action: 'apply' }, 'c1')
+    expect(fire).not.toHaveBeenCalled()
+    expect(fireBundle.mock.calls).toEqual([[[
+      { address: '/mb/keys', args: [{ type: 's', value: 'a' }] },
+      { address: '/mb/a/host', args: [{ type: 's', value: '127.0.0.1' }] },
+      { address: '/mb/a/on', args: [{ type: 'T' }] },
+      { address: '/mb/a/apply', args: [{ type: 'T' }] },
+    ], 'pad']])
+  })
 })

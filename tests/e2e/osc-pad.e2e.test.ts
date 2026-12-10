@@ -161,4 +161,45 @@ describe('OSC pad (D-080・D-167)', () => {
     stack.client.send({ v: 1, type: 'osc.padDocumentRequest' })
     expect(await stack.client.waitForFrame(frame => frame.type === 'osc.padList')).toEqual({ v: 1, type: 'osc.padList', names: [], active: null })
   }, 60_000)
+  test('saving added UI rows sends the key list and the row defaults, and a sendValues action sends values then trigger in one bundle (HID-557)', async () => {
+    stack = await startStack({ configOverrides: { surfaces: { dir: path.join(workDir, 'surfaces') } } })
+    const tablePad = (keys: string[]) => ({
+      format: 'oscdesk-pad', version: 2, rows: 1, columns: 1,
+      widgets: [{
+        id: 'mb', kind: 'table', row: 0, column: 0, label: 'MB', address: '/mb',
+        rows: { source: 'ui', keys: keys.map(key => ({ key, label: key })), keysAddress: '/mb/keys' },
+        columns: [
+          { id: 'host', kind: 'text', label: 'Host', address: 'host', type: 's', default: '127.0.0.1' },
+          { id: 'port', kind: 'number', label: 'Port', address: 'port', type: 'i', min: 1, max: 65535, default: 7000 },
+        ],
+        actions: [{ id: 'apply', label: 'Apply', scope: 'row', address: 'apply', args: [{ type: 'i', value: 1 }], sendValues: true }],
+      }],
+    })
+    const { client } = stack
+    client.send({ v: 1, type: 'osc.padSave', name: 'mb', pad: tablePad(['a']) })
+    await client.waitForFrame(frame => frame.type === 'osc.padDocument' && frame.revision === 1)
+    // 初めの採用(パッドの切り替え)では行を足したことにならないので送らない
+    expect(await frameWithin(client, echoOf('/mb/keys'), 1_000)).toBeNull()
+
+    client.send({ v: 1, type: 'osc.padSave', name: 'mb', pad: tablePad(['a', 'b']) })
+    const second = await client.waitForFrame(frame => frame.type === 'osc.padDocument' && frame.revision === 2)
+    expect(await client.waitForFrame(echoOf('/mb/keys'), 10_000)).toMatchObject({ args: [{ type: 's', value: 'a' }, { type: 's', value: 'b' }] })
+    expect(await client.waitForFrame(echoOf('/mb/b/host'), 10_000)).toMatchObject({ args: [{ type: 's', value: '127.0.0.1' }] })
+    expect(await client.waitForFrame(echoOf('/mb/b/port'), 10_000)).toMatchObject({ args: [{ type: 'i', value: 7000 }] })
+    // 足した行だけに初めの値を入れる
+    expect(await frameWithin(client, echoOf('/mb/a/host'), 1_000)).toBeNull()
+
+    // 行を消した保存の直後に、ターゲットは新しい一覧を受ける
+    client.send({ v: 1, type: 'osc.padSave', name: 'mb', pad: tablePad(['b']) })
+    expect(await client.waitForFrame(echoOf('/mb/keys'), 10_000)).toMatchObject({ args: [{ type: 's', value: 'b' }] })
+    const third = await client.waitForFrame(frame => frame.type === 'osc.padDocument' && frame.revision === 3)
+    expect(versionOf(third)).not.toBe(versionOf(second))
+
+    client.send({ v: 1, type: 'osc.padAction', name: 'mb', version: versionOf(third), widget: 'mb', action: 'apply', key: 'b' })
+    expect(await client.waitForFrame(echoOf('/mb/b/apply'), 10_000)).toMatchObject({ args: [{ type: 'i', value: 1 }] })
+    const logged = await client.waitForFrame(frame => frame.type === 'osc.sentLog' && frame.records.some(record => record.address === '/mb/b/apply'), 10_000)
+    const record = logged.type === 'osc.sentLog' ? logged.records.find(record => record.address === '/mb/b/apply') : undefined
+    // 一覧 → 足した行の保持値 → トリガが 1 つの bundle で届く
+    expect(record?.batch).toMatchObject({ size: 4, index: 3 })
+  }, 60_000)
 })
