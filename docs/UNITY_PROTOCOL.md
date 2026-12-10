@@ -133,7 +133,7 @@ UI の宛先パネル(「送信先」のタブ。広い画面では横の欄)で
 
 Unity 側の受け口として、UPM パッケージ `com.hidano.oscdesk`(HID-164・D-096)を提供する。本体は別リポジトリ [Hidano-Dev/oscdesk-unity](https://github.com/Hidano-Dev/oscdesk-unity) の `Packages/com.hidano.oscdesk/` にある(D-136。この契約と言語間の見本 `protocol/` の正は本リポジトリ)。§1〜§2 の Unity 側の責務(pong・エコー・stats)をすべて持ち、受けたアドレスを UnityEvent に振り分ける。自前スクリプトの public 関数をインスペクタで登録するだけで、特定の OSC が来たときに実行できる。
 
-> **撤去した契約との関係(D-175)**: ブリッジはサーフェス定義・設計図の Sync(`/sys/catalog/*`)・実行時の一覧(`optionsFrom`・`keysFrom` の要求と応答)を撤去した。以下のうち、サーフェス定義のファイル(「定義ファイル」・Samples の定義)、Unity の一覧を返す補助(`SendStrings`・`OscNameList`・`OscNameListPublisher`)、設計図の送信(Catalog)、レコードのキーの一覧に関わる説明は、パッケージの機能の記録として残すもので、いまのブリッジには相手がいない(ブリッジは一覧を要求せず、`/sys/catalog/*` を受けても捨てる)。パッケージの現状は `oscdesk-unity` の `README.md` と `CHANGELOG.md` を見る。値を受けてエコーを返す振り分けと pong・起動 ID・`/sys/ignored`・`/sys/failed`・OSCQuery(§7)は、いまの契約のとおり使える。
+> **撤去した契約との関係(D-175・D-184)**: ブリッジはサーフェス定義・設計図の Sync(`/sys/catalog/*`)・実行時の一覧(`optionsFrom`・`keysFrom` の要求と応答)を撤去した。パッケージからも、一覧を返す補助(`SendStrings`・`OscNameList`・`OscNameListPublisher`)と設計図の送信(Catalog)を撤去し(D-164)、公開の前にサーフェス定義のファイル(「定義ファイル」・Samples の定義)とそれを前提にした警告・配線・UI で管理する行の帳簿 `OscUiRowBook` も撤去した(D-184)。パッケージの現状は `oscdesk-unity` の `README.md` と `CHANGELOG.md` を見る。値を受けてエコーを返す振り分けと pong・起動 ID・`/sys/ignored`・`/sys/failed`・同期の合図・OSCQuery(§7)は、いまの契約のとおり使える。
 
 ### 導入
 
@@ -157,7 +157,7 @@ Unity 6000.0 以降のプロジェクトの `Packages/manifest.json` に、npmjs
 - 既に `com.hidano` のスコープを持つレジストリがあれば、`dependencies` だけ足す
 - レジストリを使わず git の URL で入れるときは、`dependencies` に `"com.hidano.oscdesk": "https://github.com/Hidano-Dev/oscdesk-unity.git?path=Packages/com.hidano.oscdesk"` と書く(版を固定するなら末尾に `#<タグかコミット>`)
 - パッケージの版と、それが対応する本契約の時点はパッケージの `README.md`「版と契約の対応」と `CHANGELOG.md` にある。本契約の Unity 側の振る舞いを互換でなく変えるときは major を上げる(公開の手順は `oscdesk-unity` の `docs/UPM_PACKAGE.md`)
-- 最小の受け口シーンとそれに合うサーフェス定義を、Package Manager の **Samples** の **Minimal Receiver** から取り込める
+- 最小の受け口シーンを、Package Manager の **Samples** の **Minimal Receiver** から取り込める(`/sample/value` と `/sample/hello` の行が OSCQuery のパレットに出る)
 - 利用側のプロジェクトでパッケージの EditMode テストを走らせるときは、manifest に `"testables": ["com.hidano.oscdesk"]` を足す
 - 以前の受け口のフォルダ(パッケージ化の前の `Assets/OscReceiver/`)を写して使っていた場合は、写したファイルを消してから入れる(同じ名前の asmdef が 2 つあるとコンパイルできない。写した `.meta` の GUID が違えば付けてあるコンポーネントが Missing Script になる。パッケージの `README.md`「ファイルを写して導入していた場合」)
 
@@ -165,42 +165,14 @@ Unity 6000.0 以降のプロジェクトの `Packages/manifest.json` に、npmjs
 
 1. 空の GameObject に `OscReceiver` を追加する。`Listen Port` = config の `unity.sendPort`(既定 7090)、`Reply Host` / `Reply Port` = OscDesk ホスト : `bridge.oscListenPort`(既定 `127.0.0.1` : 7091)。外部の OSC ライブラリは要らない(D-095)。スクリプトからは `ListenPort` / `ReplyHost` / `ReplyPort` で読み書きでき、有効な間に変えると待ち受けを開き直す
 2. `Bindings` に行を足す。行は「アドレス」「型(Trigger / Int / Float / String / Bool / Record / Strings)」と、型に対応する UnityEvent からなる。イベントに自前スクリプトの public 関数を登録する(Int なら `void F(int)`、引数なしの Trigger なら `void F()`)
-3. 任意: 「定義ファイル」に OscDesk のサーフェス定義 JSON(`format: oscdesk-surface`)を設定し、「定義にあって行が無いアドレスの行を追加」を押すと、アドレスの一覧から行を作る(型は定義の `type` / `kind` から提案。`trigger` は Trigger)。定義ファイルはインスペクタでの警告と行の作成に使うだけで、実行時の動作には関与しない
-   - 任意: 関数をイベントへ手で登録する代わりに、受ける関数に `[OscAddress("/アドレス")]` を付けて「定義から配線([OscAddress] の関数を登録)」を押すと、行の追加と Record の行の揃えに続けて、`OscReceiver` と同じ GameObject とその子のスクリプトの宣言を、定義にある行のうち型が引数と合う行へ永続リスナー(Runtime Only、Dynamic)として登録する(D-100)。引数は Trigger なら無し、Int / Float / String / Bool なら `int` / `float` / `string` / `bool`、Record なら `OscRecord`、Strings なら `string[]` の 1 個で、関数は public のインスタンスメソッドで戻り値は void。何度押しても同じ関数は足さず、手で登録した関数は消さない。型が合わない・行が無い・定義にない宣言と、宣言も関数も無い行は、インスペクタと Console に警告として出す。別の GameObject の関数やエディタのスクリプトから配線するときは `OscReceiverWiring.WireFromDefinition`(行を足さずに登録だけなら `WireListeners`)を呼び、結果の `OscWiringReport` を見る
+3. 任意: 関数をイベントへ手で登録する代わりに、受ける関数に `[OscAddress("/アドレス")]` を付けて、インスペクタの「[OscAddress] から行を追加して配線」を押す(D-100・D-184)。`OscReceiver` と同じ GameObject とその子のスクリプトの宣言について、行の無いアドレスの行を引数の型で足し、宣言したアドレスの行のうち型が引数と合う行へ永続リスナー(Runtime Only、Dynamic)として登録する。引数は Trigger なら無し、Int / Float / String / Bool なら `int` / `float` / `string` / `bool`、Record なら `OscRecord`、Strings なら `string[]` の 1 個で、関数は public のインスタンスメソッドで戻り値は void。何度押しても同じ行・同じ関数は足さず、手で登録した関数と宣言の無い行は消さない。同じアドレスに別の型の行が既にあると行は足さず、型が合わない宣言として警告する。登録できない形の宣言と、宣言も関数も無い行も、インスペクタと Console に警告として出す。Record の行はフィールド id を空・`Record Row Ids` をオフで足す。エディタのスクリプトから配線するときは `OscReceiverWiring.WireFromDeclarations`(行を足さずに登録だけなら `WireListeners`)を呼び、結果の `OscWiringReport` を見る。足した行は OSCQuery の名前空間(§7)に載り、OscDesk のパレットから置ける
 
-4. 任意: 定義の `optionsFrom` で Unity の一覧を使う場合(§2「定義が宣言したアドレスへの一覧の応答」)は、次のとおりにする
-   - `optionsFrom.request` のアドレスに **Trigger の行** を足し、イベントにアプリの関数を登録する。関数の中で `OscReceiver.SendStrings(address, values)` を呼び、`optionsFrom.address` へ一覧を返す(例: `receiver.SendStrings("/mb/segments", names)`)。「定義にあって行が無いアドレスの行を追加」は、`request` の行を Trigger で足す
-   - 構成が変わったとき(例: セグメントの追加)は、要求を待たずに同じ `SendStrings` を呼んでよい(自発送信)
-   - `optionsFrom.address` に行は要らない(Unity が送る側なので、行の不足として警告しない)
-   - 一覧が 1 データグラムの上限(60 KiB)を超える、またはアドレスが不正なときは送らずにログへ出し、`SendStrings` は false を返す
-   - 名前の整え方と送る契機は補助を使える(D-098)。`OscNameList.Normalize(raw, options)` / `NormalizeSources(sources, options)` が、空白のみ(ゼロ幅スペースなどの見えない書式文字だけの名前を含む)・制御文字・対になっていないサロゲート・固定候補(`options.Reserved`。定義の静的な `options` の「(none)」など)・重複(大文字小文字を区別)を除いて入力順を保ち、除いた理由と目安(`MaxCount` / `MaxLength`)の超過を `OscNameListWarning` で返す。`OscNameList.SequenceEqual` は前回送った一覧との順序込みの比較
-   - 部品 `OscNameListPublisher` を使うと、`Address` に `optionsFrom.address` を書き、供給元をコードから `AddSource(() => names)` で渡し、`request` の Trigger の行の On Trigger に `SendNow` を登録するだけで、要求には必ず、`Refresh Interval Seconds`(既定 3 秒)ごとの作り直しでは変わったときだけ一覧を送る。供給元の変化を自分で知ったときは `MarkDirty()` を呼ぶ。中身は `UnityEngine` に依存しない `OscNameListFeed` で、自前の時計・送信関数とも組み合わせられる
-
-   ```csharp
-   using OscDesk.Receiver;
-   using UnityEngine;
-
-   public sealed class DeviceListSource : MonoBehaviour
-   {
-       [SerializeField] private OscNameListPublisher publisher; // Address: /app/devices、Reserved Names: (none)
-
-       private void Awake()
-       {
-           publisher.AddSource(() => Microphone.devices);
-       }
-   }
-   ```
-
-5. 任意: 定義の `records`(個数が実行時に変わる対象。DESIGN.md D-059)を受ける場合は、次のとおりにする(HID-217、D-063)
-   - レコードのアドレスに **Record の行** を 1 本置く。キー(メンバー名など)が何個に増えても行は 1 本でよい。`state` と `trigger` のレコードはどちらも Record の行で受ける
+4. 任意: 1 つのアドレスに、キーとフィールドを並べた行(レコード)を受ける場合は、次のとおりにする(HID-217、D-063)
+   - アドレスに **Record の行** を 1 本置く。キー(メンバー名など)が何個に増えても行は 1 本でよい
    - イベント `On Record` に `void F(OscRecord record)` の形の関数を **Dynamic OscRecord** として登録する。`record.Key` が先頭の `s`(キー)、続く引数がフィールドで、`record.Count` 個ある。取り出しは番号(0 始まり、キーを除いた位置)かフィールド id で、`GetInt` / `GetFloat` / `GetString` / `GetBool`(値が無い・型が合わないと例外)と `TryGetInt` などの `TryGet` 系(false を返す)がある。変換の規則は単一値の行と同じ(Int は整数値の float も、Bool は `i` の 0/1 も受ける)。`GetValue` は受信値をそのまま返す
-   - 行の `Record Fields` にフィールド id を定義の `fields` の宣言順に並べる(例: `active` `slot` `ip` `segment`)。id で取り出せるようになり(`record.GetInt("slot")`)、数が合わない受信ではイベントを呼ばない。空にするとフィールドの数を検査せず、番号でだけ取り出せる
-   - 「定義にあって行が無いアドレスの行を追加」は、レコードのアドレスに Record の行を `Record Fields` つきで足す。定義のフィールドを足し引きしたあとは「Record の行のフィールド id を定義に合わせる」で既存の行の `Record Fields` を揃える(登録した関数は残る)
-   - キーの一覧(`keysFrom`)は `optionsFrom` と同じく、`keysFrom.request` の **Trigger の行** に関数を登録し、その中で既存の `SendStrings(keysFrom.address, keys)` を呼んで返す(例: `receiver.SendStrings("/vp/members/list", memberNames)`)。メンバーが増えたときは要求を待たずに同じ `SendStrings` を呼んでよい。`keysFrom.address` に行は要らない。`optionsFrom` と同じく `OscNameList` / `OscNameListPublisher`(D-098)で整えて送れる(キーの一覧には固定候補を置かないので `Reserved Names` は空にする)
-   - `keysFrom.source` が `"ui"` のレコード(D-075。例: MB の接続先のように OscDesk の画面で追加・削除する一覧)は向きが逆で、OscDesk が `keysFrom.address` へ **行の ID の一覧の全量**(`s` を追加順に 0 個以上)を送ってくる。`keysFrom.address` に **Strings の行**(`void F(string[])` を Dynamic で登録)を置いて受け、並び順と削除(一覧から消えた ID)をそこで知る。全部消したときは引数 0 個で届き、空の配列で呼ばれる。一覧は追加・削除のたびと、保持値の再送(初回到達・回復・定義の採用・UI の再送)のたびに、行の値より先に届く。「定義にあって行が無いアドレスの行を追加」はこの Strings の行も足す
-   - `"ui"` のレコードの行は、変わらない **ID**(OscDesk が振る UUID の文字列)と、OscDesk の画面で後から変えられる **Name** を持つ(D-087)。行のメッセージは `[s:ID, s:Name, フィールドを宣言順に]` で、Record の行の **Record Row Ids** をオンにして受ける(「定義にあって行が無いアドレスの行を追加」はオンで足す)。`record.Id` が ID、`record.Key` が Name で、フィールドの番号・id での取り出しは従来どおり。Name が変わると同じ ID の行が新しい Name で届き直すので、Unity 側で行を ID で覚えておけば改名をまたいで同じ行と分かる(一覧は ID の並びなので改名では届かない)。Record Row Ids がオフの行(Unity の一覧から行ができるレコード)では `record.Id` は `record.Key` と同じ
-   - レコードのフィールドの `optionsFrom.request` も、パラメータの `optionsFrom` と同じく Trigger の行で受ける
-   - 値を受けた時点で保持し、トリガで適用する場合は、中核の帳簿を使える(D-099)。`OscKeyedBook<T>` は Unity 側の一覧のレコード用で、キーごとの直近の値・再送の窓の中で届いたキー(`Store` の `inWindow`)・対象が現れるまでの適用待ち(`Await` / `TakeAppeared`)・居ないキーの警告を 1 回に絞る印を持ち、キーは初めて受けた順に返す。`OscUiRowBook<T>` は `"ui"` のレコード用で、`keysFrom.address` の Strings の行で `SetIds`、値の行で `Store(record, value)` を呼ぶと、ID の一覧の順(`Ids`)に値と Name を読め、消えた ID の値は捨て、行 ID ごとの連番(`SerialOf`)は並べ替え・改名・削除をまたいで変わらない。レコードから値を組み立てるときは `OscRecordReader` が、Record Fields があれば id で、無ければ位置で読み、読めなかったフィールドの理由をまとめて返す
+   - 行の `Record Fields` にフィールド id をキーの後に並ぶ引数の順に並べる(例: `active` `slot` `ip` `segment`)。id で取り出せるようになり(`record.GetInt("slot")`)、数が合わない受信ではイベントを呼ばない。空にするとフィールドの数を検査せず、番号でだけ取り出せる
+   - 行の識別を名前と切り離したいレコードは、送り手が `[s:ID, s:Name, フィールド…]` で送り、Record の行の **Record Row Ids** をオンにして受ける(D-087)。`record.Id` が ID、`record.Key` が Name で、フィールドの番号・id での取り出しは従来どおり。オフの行では `record.Id` は `record.Key` と同じ
+   - 値を受けた時点で保持し、トリガで適用する場合は、中核の帳簿を使える(D-099)。`OscKeyedBook<T>` は、キーごとの直近の値・窓の中で届いたキー(`Store` の `inWindow`。窓は例えば同期の合図の間)・対象が現れるまでの適用待ち(`Await` / `TakeAppeared`)・居ないキーの警告を 1 回に絞る印を持ち、キーは初めて受けた順に返す。レコードから値を組み立てるときは `OscRecordReader` が、Record Fields があれば id で、無ければ位置で読み、読めなかったフィールドの理由をまとめて返す
 
    ```csharp
    using OscDesk.Receiver;
@@ -208,10 +180,8 @@ Unity 6000.0 以降のプロジェクトの `Packages/manifest.json` に、npmjs
 
    public sealed class MemberHost : MonoBehaviour
    {
-       [SerializeField] private OscReceiver receiver;
-
        // /vp/member の Record の行(Record Fields: active, slot, ip, segment)に Dynamic で登録する。
-       // 属性を付けておくと、インスペクタの「定義から配線」がこの登録を行う(D-100)
+       // 属性を付けておくと、インスペクタの「[OscAddress] から行を追加して配線」がこの行とその登録を作る(D-100・D-184)
        [OscAddress("/vp/member")]
        public void OnMember(OscRecord record)
        {
@@ -219,13 +189,6 @@ Unity 6000.0 以降のプロジェクトの `Packages/manifest.json` に、npmjs
            var active = record.GetBool("active");
            var slot = record.GetInt("slot");
            Debug.Log(name + " active=" + active + " slot=" + slot + " ip=" + record.GetString("ip"));
-       }
-
-       // /vp/members/request の Trigger の行に登録する
-       [OscAddress("/vp/members/request")]
-       public void OnMembersRequested()
-       {
-           receiver.SendStrings("/vp/members/list", new[] { "メンバーA", "メンバーB" });
        }
    }
    ```
@@ -243,7 +206,7 @@ Unity 6000.0 以降のプロジェクトの `Packages/manifest.json` に、npmjs
 - **デコード**: OSC 1.0 の `i` / `f` / `s` / `b` と `T` / `F`(bool として受ける)を読み、bundle は入れ子も含めて中のメッセージを順に処理する(timetag は読み捨てる)。大きさの決まった未対応の型(`h` `d` `t` `c` `r` `m` `N` `I` `S`)の引数は読み飛ばして含めない。大きさの分からない型タグ(配列 `[` `]` や未知のタグ)と壊れたデータグラム、1 データグラムのメッセージが 1024 件を超える bundle(ブリッジは 512 件までしか送らない。D-130)は、bundle ごと丸ごと捨てて警告を出し、`parseErrors` に数える
 - **エンコード**: `OscCodec.EncodeMessage` は `int` → `i`、`float` → `f`、`string` → `s`、`byte[]` → `b`、`bool` → `T` / `F`(引数のバイトを持たない)で書く(D-183)。エコーは書く前に bool を 0/1 の `int` へ直すので、エコーの型は今までどおり `i` の 0/1(D-172)
 - **受信の観測**: `HasReceived` / `LastReceivedRealtime` / `SecondsSinceLastReceive` で最後の受信(`/sys/ping` を含む)を読める。`Silence Timeout Seconds`(0 で無効)を設定すると、受信が途絶えたとき `onLinkLost`、再開したとき `onLinkResumed` を呼ぶ。観測するだけで、pong・エコーなど受け口の振る舞いは変えない(D-052)
-- **警告**: 有効化時に、不正なアドレス(A2)・同じアドレスと型の重複(A3)・イベントが空の行(A4)をログに出す。インスペクタでは定義を読み込んだときに限り、定義にないアドレス(A1)と、定義にあるのに行が無いアドレス(A5)、定義のレコードのアドレスにある Record の行の `Record Fields` が定義のフィールド id(宣言順)と違うこと(A6)、`Record Row Ids` が定義(`keysFrom.source` が `"ui"` ならオン)と違うこと(A7)も出す。A6 と A7 は「Record の行のフィールド id を定義に合わせる」で揃う。A1・A5 の「定義のアドレス」は、パラメータとレコードのアドレス、`optionsFrom.request`・`keysFrom.request`(パラメータとレコードのフィールドの両方)で、`optionsFrom.address`・`keysFrom.address` は含まない(Unity が送る側のため)。A4 の判定はインスペクタで登録した関数だけを数える(コードから `AddListener` した関数は数えない)
+- **警告**: 有効化時とインスペクタで、不正なアドレス(A2)・同じアドレスと型の重複(A3)・イベントが空の行(A4)を出す。A4 の判定はインスペクタで登録した関数だけを数える(コードから `AddListener` した関数は数えない)。定義 JSON と比べた A1・A5〜A7 は、定義の読み取りと一緒に撤去した(D-184)
 - **構成**: 振り分け(`OscRouter` と `OscRegistry`、対応表の行の型の変換は `OscDispatcher`)と検査、接続確認とエコー(`OscLink`)、OSC のエンコード・デコード(`OscCodec`)、UDP(`OscUdpTransport`)は `UnityEngine` に依存しない中核のアセンブリ `OscDesk.Receiver`(パッケージの `Runtime/Core/`)にあり、`OscReceiver`(`Runtime/`、アセンブリ `OscDesk.Receiver.Runtime`)はそれを MonoBehaviour につなぐだけ。インスペクタ拡張は `Editor/`(`OscDesk.Receiver.Editor`)。外部パッケージへの依存は無い。自前の asmdef から参照するときは `references` に `OscDesk.Receiver.Runtime`(と中核の型を使うなら `OscDesk.Receiver`)を足す。EditMode テストは `Tests/Editor/` の `OscDesk.Receiver.Tests`(`oscdesk-unity` の manifest の `testables` で、そのリポジトリの `Unity CI` が実行)。OSC のバイト列は `protocol/osc-binary-samples.json` を TS の `osc-codec` と同じ見本で確かめる(受け口のテストはパッケージに同梱した写しを読む。写しと本リポジトリの原本の一致は `oscdesk-unity` の CI が確かめる。D-096・D-136)
 - **名前空間**: `OscReceiver`・インスペクタ拡張 `OscReceiverEditor`・中核の型は、すべて名前空間 `OscDesk.Receiver` にある。スクリプトから参照するときは `using OscDesk.Receiver;` を書く(HID-210 の破壊的変更。下の互換性ノート)
 
@@ -424,10 +387,11 @@ public sealed class TriggeredHost : MonoBehaviour
 - **単一データグラム**: OSC 1.0 にメッセージ分割・再結合の機構はない。まとめ送りの bundle は 60 KiB(512 メッセージ)を上限とし、ブリッジが超過を拒否する。IP フラグメンテーションを避けたい場合はアクションを小さく保つ
 - **UDP の順序・欠落**: 版による順序付けは行わない。遅れて届いた古いエコーで表示が一時的に戻ることがあるが、保持値は変わらず、同期で最終的に揃う。単発のメッセージが欠落した場合も、次の操作か同期で揃う(ボタン・アクションの欠落は回復しない)
 - **`/sys/ignored`・`/sys/failed` の追加(HID-375、D-105)**: 受け口が処理しなかった受信を任意で知らせる 2 つの予約アドレスを足した。返さない受け口との互換は保たれる(エコーの意味は変わらない)。`OscReceiver` は既定で返すので、`/sys/*` の予期しない受信を数えている独自のブリッジ・ツールは、この 2 つが増えることに注意する。D-053 の「`/sys/*` を増やさない」は一覧の要求・応答についての判断で、これは届いたことの確認の一部として足した
+- **受け口の定義ファイルの撤去(HID-566、D-184。パッケージの公開前)**: `OscReceiver` の「定義ファイル」(`definitionFile`)と、定義と比べる警告 A1・A5〜A7、定義から行を足す・揃える・配線するボタン、`OscDefinitionReader` / `OscDefinitionRows` / `OscUiRowBook<T>`、`OscBindingAudit.AuditWithDefinition`、`OscReceiverWiring.WireFromDefinition` / `AddMissingRows` / `SyncRecordRows` を撤去した。保存済みのシーンの `definitionFile` は読み込みで捨てられ、対応表の行と登録した関数はそのまま残る。行を足すときは `[OscAddress]` を付けて「[OscAddress] から行を追加して配線」を押す(`OscReceiverWiring.WireFromDeclarations`)か、手で足す。`OscBindingAudit.Audit` は `Audit(rows)` に、`WireListeners` は `expected` を取らない形になった
 - **サーフェス定義・設計図・実行時の一覧の撤去(HID-491、D-175)**: ブリッジは `/sys/catalog/request` と一覧の要求(`optionsFrom`・`keysFrom` の `request`)を送らなくなり、届いた `/sys/catalog/*` を捨て、一覧のアドレスへ届いたものを通常の受信(エコー)として扱う。保持値を初回の到達・喪失からの回復・設計図の起動の合図で送り直す再送も無くなり、保持値はパッドの同期(§3)でだけ届く。設計図を送る・一覧を返す古い受け口をつないでも ping/pong とエコーは従来どおり成立し、送ったものは捨てられるだけで害はない。`protocol/catalog-samples.json` は消した(`oscdesk-unity` の写しは不要になる)
 - **ライブラリの扱い**: mock-unity とテストでは `osc` npm をコーデックとして使うが、契約は `osc` 固有の挙動に依存しない。`metadata: true` のようなライブラリ固有表現は実装都合にすぎない
 - **マニフェスト経路の撤去(D-051)**: `/sys/manifest/request`・`/sys/manifest` と、それに伴う `projectId` の照合・ステージング・再注入は廃止した。撤去前の Unity 実装から新しい受け口への移行手段は用意していない(フォークを含む)。撤去前の Unity をつないでも ping/pong とエコーは従来どおり成立するが、`/sys/manifest` などは捨てられる
-- **UI で管理する行の ID(HID-323、D-087、破壊的変更)**: `keysFrom.source` が `"ui"` のレコードは、行のメッセージが `[s:キー, ...]` から `[s:ID, s:Name, ...]` に、`keysFrom.address` の一覧が Name の並びから ID の並びに変わった。既存の Record の行は `Record Row Ids` がオフのままだと、ID を名前とみなし、Name を最初のフィールドとして読む(`Record Fields` を設定していればフィールドの数が合わず呼ばれない)。インスペクタに A7 が出るので「Record の行のフィールド id を定義に合わせる」でオンにし、`record.Key` で名前を読んでいた処理はそのまま(Name)、一覧で行を消していた処理は ID で照合するよう直す。ブリッジ側の保持値のファイルは起動後の最初の採用で自動的に ID を振って移行する。Unity の一覧から行ができるレコードは変わらない
+- **UI で管理する行の ID(HID-323、D-087、破壊的変更)**: `keysFrom.source` が `"ui"` のレコードは、行のメッセージが `[s:キー, ...]` から `[s:ID, s:Name, ...]` に、`keysFrom.address` の一覧が Name の並びから ID の並びに変わった。既存の Record の行は `Record Row Ids` がオフのままだと、ID を名前とみなし、Name を最初のフィールドとして読む(`Record Fields` を設定していればフィールドの数が合わず呼ばれない)。インスペクタに A7 が出るので「Record の行のフィールド id を定義に合わせる」でオンにし(A7 とこのボタンは D-184 で撤去した。いまは行の `Record Row Ids` を手でオンにする)、`record.Key` で名前を読んでいた処理はそのまま(Name)、一覧で行を消していた処理は ID で照合するよう直す。ブリッジ側の保持値のファイルは起動後の最初の採用で自動的に ID を振って移行する。Unity の一覧から行ができるレコードは変わらない
 - **`OscReceiver` の名前空間の移動(HID-210、破壊的変更)**: `OscReceiver` はグローバル名前空間から `OscDesk.Receiver` へ移った(インスペクタ拡張 `OscReceiverEditor` も同じ)。シーン・プレハブに付けたコンポーネントはスクリプトの GUID で参照されるので、付け直しは要らず、インスペクタで登録した関数・対応表もそのまま残る。コードから `OscReceiver` を参照しているスクリプト(`GetComponent<OscReceiver>()`、`OscReceiver.Binding` など)は `using OscDesk.Receiver;` を足すか `OscDesk.Receiver.OscReceiver` と書く。同名のクラスを持つ別ライブラリ(ホスト側の別実装の `OscReceiver` など)と同じアセンブリに置いても、グローバル型が優先されて既存コードの参照が奪われることはなくなった
 - **`OscReceiver` の uOSC 依存の撤去(HID-353、D-095、破壊的変更)**: `OscReceiver` は uOSC(`uOscServer` / `uOscClient`)を使わず、自分で UDP と OSC を扱うようになった。待ち受けと返信先の設定は `OscReceiver` 自身の `Listen Port` / `Reply Host` / `Reply Port` に移り、`[RequireComponent]` も外れた。既存のシーン・プレハブは次の順で移す(付録 A.2)。(1) uOSC を入れたまま、`OscReceiver` のインスペクタに出る「uOSC の設定を取り込んでコンポーネントを外す」を押す(`uOscServer.port` → `Listen Port`、`uOscClient.address` / `port` → `Reply Host` / `Reply Port` を写し、uOSC のコンポーネントを外す)。プレハブのインスタンスではコンポーネントを外せないので、プレハブを開いて押す。(2) 保存する。(3) ほかに uOSC を使うものが無ければ `Packages/manifest.json` から `com.hecomi.uosc` とスコープドレジストリ `com.hecomi` を外す。先に uOSC を外すと、残ったコンポーネントは Missing Script になって設定を読めなくなる(その場合は Missing Script を外し、`Listen Port` などを手で入れる)。`uOscServer` を残したまま再生すると同じポートを奪い合い、`OscReceiver` が「待ち受けられません」のエラーを出す。インスペクタで登録した関数と対応表はそのまま残る。pong・エコーの送信元ポートが uOSC のエフェメラルなポートから待受ポートに変わる(ブリッジは送信元ホストで照合するので影響しない)。デコードは uOSC より厳しく、UTF-8 として読めない文字列や大きさの分からない型タグを含むデータグラムは(bundle なら中のメッセージごと)捨てる。ブリッジが送るものは常に読めるが、ほかの送り手から直接受けている場合は Console の「読めないデータグラムを捨てました」を確かめる
 - **`OscReceiver` の振り分けの Registry への移行(HID-384、D-108)**: `OscReceiver` は残し、シリアライズするフィールドとスクリプトの GUID を変えていないので、移行の作業は要らない。振る舞いが変わるのは、同じアドレスの行を複数の `OscReceiver` に持たせていた構成だけで、後から有効になった `OscReceiver` のその行は呼ばれなくなる(警告が出る)。また、どの `OscReceiver` に届いた受信も、ほかの `OscReceiver` の対応表の行と `OscTarget` に届くようになった(待受ポートで受け口を分けていた構成では、行のアドレスを分ける)。1 つのシーンに `OscReceiver` を 1 つ置く通常の構成では変わらない
