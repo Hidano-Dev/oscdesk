@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PadDocumentStoredSchema, upgradePadDocument } from '@oscdesk/shared'
 
 import { createNamedJsonStore } from './named-json-store'
+// @ts-expect-error -- 型定義の無い .mjs(verify ランチャーの補助スクリプト)を直接読む
+import { prepareVerification } from '../../../../scripts/verify-surface.mjs'
 
 const SAMPLE_PAD = {
   format: 'oscdesk-pad', version: 2, rows: 2, columns: 2,
@@ -167,6 +169,38 @@ describe('createNamedJsonStore', () => {
     expect(store.save('stage', version(25)).ok).toBe(true)
     expect(fs.readdirSync(backupsDir)).toContain('stage.20270010T000000000Z-1.json')
     expect(labels()).toContain('v24')
+  })
+
+  it('counts the verify launcher reset backups as its own and prunes them by the same order (HID-572)', () => {
+    // verify-surface.mjs は退避の規則の写しを持つので、食い違えばブリッジが数えず上限で消えなくなる
+    fs.mkdirSync(path.join(dir, 'config'))
+    fs.writeFileSync(path.join(dir, 'config', 'oscdesk.config.json'), JSON.stringify({ surfaces: { padsDir: 'pads' } }))
+    const padsDir = path.join(dir, 'pads')
+    const backupDir = path.join(padsDir, '.backups')
+    let clock = Date.UTC(2026, 11, 10, 10, 0, 0)
+    const store = storeAt({ dir: padsDir, now: () => clock })
+    store.save('stage', { ...SAMPLE_PAD, rows: 1 })
+    store.save('stage', { ...SAMPLE_PAD, rows: 2 })
+    prepareVerification({ root: dir, out: 'c.json', sample: 'full-example', name: 'stage', reset: true, now: () => clock })
+    // ブリッジの退避と同じミリ秒なので番号が付き、その後ろに並ぶ
+    expect(fs.readdirSync(backupDir).sort()).toEqual(['stage.20261210T100000000Z-1.json', 'stage.20261210T100000000Z.json'])
+
+    // 時計が戻った後も、両者が互いの最も新しい退避の 1 ミリ秒後に付ける(D-186)
+    clock = Date.UTC(2026, 11, 10, 9, 0, 0)
+    prepareVerification({ root: dir, out: 'c.json', sample: 'full-example', name: 'stage', reset: true, now: () => clock })
+    store.save('stage', { ...SAMPLE_PAD, rows: 2 })
+    expect(fs.readdirSync(backupDir)).toEqual(expect.arrayContaining(['stage.20261210T100000001Z.json', 'stage.20261210T100000002Z.json']))
+
+    clock = Date.UTC(2026, 11, 10, 11, 0, 0)
+    for (let index = 0; index < 17; index += 1) {
+      clock += 1000
+      store.save('stage', { ...SAMPLE_PAD, rows: 3 + (index % 5) })
+    }
+    const backups = fs.readdirSync(backupDir)
+    expect(backups).toHaveLength(20)
+    // 最も古いブリッジの退避が消え、その後に書いた verify の退避は残る
+    expect(backups).not.toContain('stage.20261210T100000000Z.json')
+    expect(backups).toContain('stage.20261210T100000000Z-1.json')
   })
 
   it('rejects an invalid document without touching the existing file', () => {
