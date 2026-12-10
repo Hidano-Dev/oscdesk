@@ -185,6 +185,24 @@ describe('applyPadDocumentEdit: 値を持つ部品', () => {
     expect(refusal(moved, { op: 'removeOption', widget: 'w1', index: 0 })).toBe('候補は 1 つ以上要ります')
   })
 
+  it('takes the options of a select from the target VALS, which may leave the fixed options empty (D-181)', () => {
+    let pad = edit(newPad(), { op: 'addWidget', kind: 'select', row: 0, column: 0 })
+    pad = edit(pad, { op: 'setOptionsFromTarget', widget: 'w1', optionsFromTarget: true }, { op: 'removeOption', widget: 'w1', index: 0 })
+    expect(find(pad, 'w1')).toMatchObject({ options: [], optionsFromTarget: true })
+    // 型を変えても固定の候補を足さない
+    expect(find(edit(pad, { op: 'setValueType', widget: 'w1', type: 'i' }), 'w1')).toMatchObject({ type: 'i', options: [] })
+    expect(refusal(pad, { op: 'setOptionsFromTarget', widget: 'w1', optionsFromTarget: false })).toContain('先に候補を足してください')
+    const off = edit(pad, { op: 'addOption', widget: 'w1', raw: 'a' }, { op: 'setOptionsFromTarget', widget: 'w1', optionsFromTarget: false })
+    expect(find(off, 'w1')).not.toHaveProperty('optionsFromTarget')
+    const slider = edit(newPad(), { op: 'addWidget', kind: 'slider', row: 0, column: 0 })
+    expect(refusal(slider, { op: 'setOptionsFromTarget', widget: 'w1', optionsFromTarget: true })).toContain('選択だけ')
+    // 表の欄にも付けられる
+    let table = edit(newPad(), { op: 'addWidget', kind: 'table', row: 0, column: 0 })
+    const column = (find(table, 'w1') as Extract<PadWidget, { kind: 'table' }>).columns[0]!.id
+    table = edit(table, { op: 'setKind', widget: 'w1', part: { column }, kind: 'select' }, { op: 'setOptionsFromTarget', widget: 'w1', part: { column }, optionsFromTarget: true })
+    expect((find(table, 'w1') as Extract<PadWidget, { kind: 'table' }>).columns[0]).toMatchObject({ kind: 'select', optionsFromTarget: true })
+  })
+
   it('makes a widget read-only, which never resends', () => {
     let pad = edit(newPad(), { op: 'addWidget', kind: 'number', row: 0, column: 0 })
     pad = edit(pad, { op: 'setReadOnly', widget: 'w1', readOnly: true })

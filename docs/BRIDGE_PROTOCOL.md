@@ -497,7 +497,7 @@ mDNS の問い合わせを出し直し、知っているターゲットすべて
 ### `osc.padLoad` / `osc.padSave` — OSC パッドの切り替え・保存
 
 - **`osc.padLoad`**(`name`): 保存済みのパッドを読み込んで採用し、全 UI へ配る。無い・壊れている場合は直前のパッドを維持して `pad-rejected` を返す
-- **`osc.padSave`**(`name`・`pad`・省略可の `baseVersion`): `pad` を検証して保存し、採用して全 UI へ配る。採用中と同じ名前の保存(と読み込み)で UI で管理する行のキーの並びか `keysAddress` が変わった表は、`keysAddress` があれば今の一覧を全宛先へ 1 メッセージ送り(前の採用に無かった表は行が 1 つ以上あるときだけ)、足した行の `default` のある欄を保持値に入れて送る(送信ログは `origin: "pad"`。同期と同じく 32 件ずつ 10 ms おきに送り、各メッセージは送る直前の今の値で送る。D-178)。`pad` の中身はフレームの形式検査では見ず(フレームごと捨てると UI に理由が届かないため)、ブリッジが検証して理由を返す。版 1 と版 2 のどちらの文書も受け、版 2 で保管する。保存だけして採用しない指定は無い。`baseVersion` は後述の `osc.padDocumentRequest` / `osc.padDocumentEdit` の節
+- **`osc.padSave`**(`name`・`pad`・省略可の `baseVersion`): `pad` を検証して保存し、採用して全 UI へ配る。採用中と同じ名前の保存(と読み込み)で UI で管理する行のキーの並びか `keysAddress` が変わった表は、`keysAddress` があれば今の一覧を全宛先へ 1 メッセージ送り(前の採用に無かった表は行が 1 つ以上あるときだけ)、足した行の `default` のある欄を保持値に入れて送る(送信ログは `origin: "pad"`。同期と同じく 32 件ずつ 10 ms おきに 1 本の送信待ちから送る。初めの値は送れたときに保持値へ入れ、`osc.padValues` の差分で配る。別のパッドへの切り替え・取り込みでは送信待ちを捨てる。D-178)。`pad` の中身はフレームの形式検査では見ず(フレームごと捨てると UI に理由が届かないため)、ブリッジが検証して理由を返す。版 1 と版 2 のどちらの文書も受け、版 2 で保管する。保存だけして採用しない指定は無い。`baseVersion` は後述の `osc.padDocumentRequest` / `osc.padDocumentEdit` の節
 
 取得の要求は `osc.padDocumentRequest`(後述)だけである。版 1 の写しを返していた `osc.padRequest` と、版 1 の編集命令 `osc.padEdit` は撤去した(D-175。送っても未知の種別として捨てる)。
 
@@ -536,6 +536,7 @@ mDNS の問い合わせを出し直し、知っているターゲットすべて
 
 - 名前と `version` が採用中のものと違えば送らずに `pad-set-rejected`(`stale-pad: <名前>@<version>`)
 - 値は部品の型と値域で確かめる(トグルは真偽値で `T` なら OSC 1.0 の `T` / `F`、`i` なら 0 / 1、スライダーと数値は型どおりの数で範囲の中、選択は候補のどれか、文字は `maxLength` と NUL・孤立サロゲートの無いこと、組み合わせは引数の数と各引数、`ffff` の色は 0〜1 の数 4 つ)。合わなければ `pad-set-rejected`(`out-of-range: …`・`type-mismatch: …`・`not-an-option`・`unknown-widget: <id>`・`read-only: <id>`・`unknown-row: <id>[<key>]`・`too-many-rows: …` など)。`r` の色は wire と osc-codec が運べないので `unsupported-type: r`(`T` / `F` は HID-492 で運べるようになった)
+- 選択の候補をターゲットから取る印(`optionsFromTarget: true`。部品・組み合わせの引数・表の欄)があれば、候補は文書の `options`(先頭の固定の候補。印があれば空でよい)に、そのアドレス(表はマスのアドレス)の引数の位置の `RANGE.VALS` を、いま `osc.queryTargets` に載っている全ターゲットの和集合で足したもの(型に合う値だけ、候補の上限 256 まで)。操作の値はこの候補で確かめ、SPA も同じ関数(shared の `withTargetOptions`)で画面の候補を作る。保持値の採用・再送・エコーでは候補への所属を問わない(名前空間を読む前やターゲットが落ちている間に、保持値を捨てない。D-181)
 - 同じアドレスの後の部品の操作は、持ち主の型と値域でも読める値だけを通し(合わなければ `owner-mismatch: <持ち主> …`)、持ち主の型で送る
 - ロックの単位は値の部品 `{"widget": "<id>"}`(同じアドレスの部品すべてのロックを見る)と表の行 `{"widget": "<id>", "key": "<キー>"}`。パッドのロックは、同じアドレスへ送る `osc.message`・`osc.batch`・パッドのボタン(`osc.padPress`)・表のアクション(`osc.padAction`)でも確かめる(ボタンとアクションは持ち主の印を持たないので、ロック中なら `locked` で断る)。ほかの持ち主がロック中なら `code: "locked"`
 - 全宛先へ 1 メッセージで送り(送信ログは `origin: "ui"`)、送れたものだけを保持値に入れて `osc.padValues`(`full: false`)を全 UI へ配る。表のマスのアドレスは `/<表のアドレス>/<key>/<欄のアドレス>`

@@ -80,6 +80,10 @@ describe('createOscQueryTargets', () => {
     expect(target.palette.map(item => [item.address, item.kind, item.hold])).toEqual([['/level', 'slider', true], ['/go', 'button', false]])
     expect(targets.destinations()).toEqual([{ host: '192.168.1.20', oscPort: 9000, name: 'Unity' }])
     expect([...targets.paletteAddresses()]).toEqual(['/level', '/go'])
+    // アドレスで引ける(D-181)。同じ配列のままなら索引を作り直さず、ターゲットが消えると空になる
+    expect(targets.paletteItemsAt('/level').map(item => item.kind)).toEqual(['slider'])
+    expect(targets.paletteItemsAt('/level')).toBe(targets.paletteItemsAt('/level'))
+    expect(targets.paletteItemsAt('/none')).toEqual([])
     expect(onDestinationsChanged).toHaveBeenCalled()
     expect(watchers).toHaveLength(1)
     expect(watchers[0]).toMatchObject({ host: '192.168.1.20', port: 9100 })

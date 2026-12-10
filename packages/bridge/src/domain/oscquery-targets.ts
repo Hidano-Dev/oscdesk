@@ -74,6 +74,11 @@ export interface OscQueryTargets {
   destinations(): readonly OscQueryDestination[]
   /** 載せている候補のアドレス(全ターゲット。osc.queryTargets で SPA に渡すパレットと同じもの) */
   paletteAddresses(): Iterable<string>
+  /**
+   * そのアドレスの候補の項目(全ターゲット)。選択の候補をターゲットの VALS から取るのに使う(D-181)。アドレスの索引はパレットが
+   * 替わったときだけ作り直す(エコーや操作のたびに全ターゲットのパレットを走査しない。PR #192 のレビュー)
+   */
+  paletteItemsAt(address: string): readonly PaletteItem[]
   close(): void
 }
 
@@ -198,6 +203,8 @@ export function createOscQueryTargets(deps: {
   const logWarn = deps.logWarn ?? console.warn
   const baseRetryMs = deps.retryMs ?? 5_000
   const targets = new Map<string, TargetState>()
+  // パレットのアドレスの索引(paletteItemsAt)。作ったときのパレットの配列を覚え、どれかが替わったら作り直す
+  let paletteIndex: { sources: PaletteItem[][]; index: Map<string, PaletteItem[]> } | null = null
   let closed = false
   let lastDestinationsKey = ''
   let lastRequeryAt = Number.NEGATIVE_INFINITY
@@ -602,6 +609,22 @@ export function createOscQueryTargets(deps: {
     // 候補は全体で 26 万件まで届きうるので、配列に写さずに順に渡す(拾う側は行の上限で止める)
     *paletteAddresses() {
       for (const target of targets.values()) for (const item of target.palette) yield item.address
+    },
+    paletteItemsAt(address) {
+      // パレットは読み込みのたびに新しい配列で差し替わる(その場で書き換えない)ので、配列の同一性で索引の古さを判定できる
+      const sources = [...targets.values()].map(target => target.palette)
+      if (paletteIndex === null || paletteIndex.sources.length !== sources.length || paletteIndex.sources.some((source, index) => source !== sources[index])) {
+        const index = new Map<string, PaletteItem[]>()
+        for (const source of sources) {
+          for (const item of source) {
+            const list = index.get(item.address)
+            if (list === undefined) index.set(item.address, [item])
+            else list.push(item)
+          }
+        }
+        paletteIndex = { sources, index }
+      }
+      return paletteIndex.index.get(address) ?? []
     },
     close() {
       closed = true
