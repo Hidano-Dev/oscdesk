@@ -204,10 +204,16 @@ export function createPadManager(deps: {
    */
   const pendingSyncMessages = () => {
     const messages: { address: string; args: OscArg[] }[] = []
+    // 通常の送信待ちが保持できる分(保持値の上限の残り枠)だけを載せる。枠を超えた分は後で捨てられるので、同期先にだけ
+    // ブリッジの持たない値が残る(PR #196 のレビュー)。並びは送信待ちと同じなので、通常の送信と同じものが枠に入る
+    let room = MAX_HELD_CELLS - values.snapshot().rows.length
     for (const item of pending.values()) {
+      if (room <= 0) break
       if (item.kind !== 'cell') continue
       const taken = materializeDefault(item, false)
-      if (taken?.resend === true) messages.push({ address: taken.result.address, args: taken.result.args })
+      if (taken === null) continue
+      room -= 1
+      if (taken.resend) messages.push({ address: taken.result.address, args: taken.result.args })
     }
     return messages
   }
@@ -317,6 +323,17 @@ export function createPadManager(deps: {
     if (!pumpTimer && pending.size > 0) pumpRowChanges()
   }
 
+  const flushPendingKeyList = (tableId: string) => {
+    const item = pending.get(`l:${tableId}`)
+    if (item === undefined) return
+    pending.delete(`l:${tableId}`)
+    const table = active?.pad.widgets.find(candidate => candidate.id === tableId)
+    const message = table?.kind === 'table' ? keyListMessage(table) : null
+    if (message === null) return
+    const result = deps.fire(message.address, message.args, 'pad')
+    if (!result.ok) logWarn('(WARN, BRIDGE)', `Row list of pad "${active?.name ?? ''}" not sent to ${message.address}: ${result.reason}`)
+  }
+
   /**
    * sendValues のアクションの前に、その範囲の行でまだ送っていない初めの値を取り出す(送信待ちに残したままトリガを送ると、
    * 「送り直す」を外した欄の初めの値よりトリガが先に届く。PR #191 のレビュー)。その表の行の一覧の送信待ちも、アクションが
@@ -418,6 +435,8 @@ export function createPadManager(deps: {
       deps.publish({ v: 1, type: 'notice', level: 'error', code: 'locked', detail: locked }, clientId)
       return
     }
+    // 送信待ちにその表の行の一覧があれば先に送る(新しい行のマスの値が、行を知らせる一覧を追い越さないように。PR #196 のレビュー)
+    if (frame.type === 'osc.padSetCell') flushPendingKeyList(frame.widget)
     const sent = deps.fire(result.address, result.args, 'ui')
     if (!sent.ok) return reject(clientId, 'pad-set-rejected', sent.reason)
     // 送れた値だけを保持値に入れる
@@ -593,7 +612,8 @@ export function createPadManager(deps: {
             ...taken.map(({ result }) => ({ address: result.address, args: result.args })),
             ...planned.messages.slice(planned.keyList ? 1 : 0),
           ]
-          if (messages.length > OSC_BATCH.MAX_MESSAGES) {
+          // 件数の上限は bundle だけのもの(sendValues でない全行のアクションは今までどおり 1 つずつ送る。PR #196 のレビュー)
+          if (taken.length > 0 && messages.length > OSC_BATCH.MAX_MESSAGES) {
             reject(clientId, 'pad-action-rejected', `too-many-messages: ${String(messages.length)} (limit ${String(OSC_BATCH.MAX_MESSAGES)})`)
             return true
           }

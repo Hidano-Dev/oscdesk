@@ -857,6 +857,26 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
       expect(fire.mock.calls.filter(([address]) => /^\/mb\/n\d/.test(address))).toHaveLength(80)
     })
 
+    it('sends the pending key list of the table before a cell operation on it (PR #196 review)', () => {
+      const { manager, fire, save } = setupPaced()
+      save(many(0))
+      save(many(40))
+      save(many(41))
+      fire.mockClear()
+      manager.handleUiFrame({ v: 1, type: 'osc.padSetCell', name: 'live', version: 'run1-3', widget: 'mb', key: 'k40', column: 'host', value: '10.0.0.5' } as UpstreamFrame, 'c1')
+      expect(fire.mock.calls.map(([address]) => address)).toEqual(['/mb/keys', '/mb/k40/host'])
+    })
+
+    it('still sends an all-row action without sendValues to more rows than a bundle holds (PR #196 review)', () => {
+      const all = { id: 'all', label: '', scope: 'all', address: 'apply', args: [{ type: 'T' }] }
+      const { manager, fire, save, drain } = setupPaced()
+      save(many(513, [all]))
+      drain()
+      fire.mockClear()
+      manager.handleUiFrame({ v: 1, type: 'osc.padAction', name: 'live', version: 'run1-1', widget: 'mb', action: 'all' }, 'c1')
+      expect(fire.mock.calls.filter(([address]) => address.endsWith('/apply'))).toHaveLength(513)
+    })
+
     it('stops sending on stop, and the unsent defaults are not held', () => {
       const { manager, fire, saved, save, drain } = setupPaced()
       save(many(0))
