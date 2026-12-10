@@ -280,19 +280,30 @@ export function buildPalette(methods: readonly OscQueryMethod[], containers: rea
   const items: PaletteItem[] = []
   const unsupported: PaletteUnsupported[] = []
   let dropped = 0
+  // 同じ FULL_PATH の項目は先に部品にできた 1 つだけを載せる(HID-563)。正しい木ではパスが一意だが、細工したホストが同じアドレスを
+  // 何千も返すと、選択の候補をターゲットの VALS から取る処理(targetVals)が操作とエコーのたびにその全部を走ることになる。
+  // まとめておけば、1 アドレスの項目はターゲットの数までに収まる。席を取るのは項目になったノードだけ(部品にできないノードが先に
+  // 出ても、後ろの部品にできるノードを隠さない)。未対応の一覧も同じアドレスを 1 回だけ出す
+  const itemAddresses = new Set<string>()
+  const unsupportedAddresses = new Set<string>()
   for (const method of methods) {
     if (method.access !== 2 && method.access !== 3) continue
+    if (itemAddresses.has(method.address)) continue
     // 切り詰めるのは未対応の一覧に出す文字列だけ。部品にする TYPE は切り詰めない(切ると受け手が受ける引数の並びと
     // 違うメッセージを表し、後ろにある未対応の型も隠れる)。長すぎる TYPE は未対応にする
     const type = method.type
     const shownType = type === null ? null : type.slice(0, OSCQUERY.MAX_TYPE_CHARS)
     if (!isPaletteAddress(method.address)) {
+      if (unsupportedAddresses.has(method.address)) continue
+      unsupportedAddresses.add(method.address)
       if (unsupported.length < OSCQUERY.MAX_UNSUPPORTED_ITEMS) unsupported.push({ address: method.address.slice(0, OSCQUERY.MAX_ADDRESS_CHARS) || '/', type: shownType, reason: 'invalid-address' })
       else dropped += 1
       continue
     }
     const decided = type !== null && type.length > OSCQUERY.MAX_TYPE_CHARS ? { ok: false as const, reason: 'unsupported-type' as const } : paletteKindOf(method)
     if (!decided.ok) {
+      if (unsupportedAddresses.has(method.address)) continue
+      unsupportedAddresses.add(method.address)
       if (unsupported.length < OSCQUERY.MAX_UNSUPPORTED_ITEMS) unsupported.push({ address: method.address, type: shownType, reason: decided.reason })
       else dropped += 1
       continue
@@ -302,6 +313,7 @@ export function buildPalette(methods: readonly OscQueryMethod[], containers: rea
       dropped += 1
       continue
     }
+    itemAddresses.add(method.address)
     items.push({
       address: method.address,
       type,
