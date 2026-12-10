@@ -141,15 +141,22 @@ export function createNamedJsonStore<T>(options: {
     fs.mkdirSync(backupDir, { recursive: true })
     const stamp = backupStamp(now())
     // 同じミリ秒に 2 回退避すると(保存の直後の削除など)同じ名前になり、先の退避を黙って上書きして
-    // その前の版が消える(HID-569)。既にあれば番号を足した名前で書き直す。COPYFILE_EXCL で書くので、確かめてから書くまでの間に
-    // 別の書き手が同じ名前を作っても上書きしない
-    for (let sequence = 0; ; sequence += 1) {
+    // その前の版が消える(HID-569)。同じミリ秒の退避があれば、その最大の番号の次を付ける。空いた最小の番号を使うと、
+    // 上限を超えて消した後の空き(番号なし・-1 …)に新しい退避が入り、並べると最も古く見えてすぐに消されてしまう。
+    // COPYFILE_EXCL で書くので、数えてから書くまでの間に別の書き手が同じ名前を作っても上書きしない
+    const existing = listBackups(backupDir, name).filter(entry => entry.stamp === stamp)
+    let sequence = existing.length === 0 ? 0 : Math.max(...existing.map(entry => entry.sequence)) + 1
+    for (;;) {
+      if (sequence > MAX_BACKUP_SEQUENCE) {
+        throw new Error(`could not name a backup of "${name}": ${String(MAX_BACKUP_SEQUENCE)} backups already have the time stamp ${stamp} (is the clock stuck?)`)
+      }
       const file = `${name}.${stamp}${sequence === 0 ? '' : `-${String(sequence)}`}${FILE_EXTENSION}`
       try {
         fs.copyFileSync(target, path.join(backupDir, file), fs.constants.COPYFILE_EXCL)
         break
       } catch (error) {
-        if (!isErrorCode(error, 'EEXIST') || sequence >= MAX_BACKUP_SEQUENCE) throw error
+        if (!isErrorCode(error, 'EEXIST')) throw error
+        sequence += 1
       }
     }
     pruneBackups(backupDir, name)
@@ -178,7 +185,7 @@ function backupStamp(timestamp: number): string {
   return new Date(timestamp).toISOString().replace(/[-:]/g, '').replace('.', '')
 }
 
-function pruneBackups(backupDir: string, name: string): void {
+function listBackups(backupDir: string, name: string): { file: string; stamp: string; sequence: number }[] {
   const prefix = `${name}.`
   // 同じミリ秒の 2 回目からは `-<番号>` が付く(HID-569)
   const stampPattern = /^(\d{8}T\d{9}Z)(?:-(\d+))?\.json$/
@@ -189,6 +196,11 @@ function pruneBackups(backupDir: string, name: string): void {
     if (match === null) continue
     mine.push({ file, stamp: match[1] ?? '', sequence: Number(match[2] ?? 0) })
   }
+  return mine
+}
+
+function pruneBackups(backupDir: string, name: string): void {
+  const mine = listBackups(backupDir, name)
   // 文字列の並びでは `-1.json` が `.json` より前に、`-10` が `-2` より前に来て新しい退避から消してしまうので、日時と番号で並べる
   mine.sort((a, b) => (a.stamp === b.stamp ? a.sequence - b.sequence : a.stamp < b.stamp ? -1 : 1))
   for (const { file } of mine.slice(0, Math.max(0, mine.length - BACKUPS_PER_NAME))) {

@@ -107,6 +107,28 @@ describe('createNamedJsonStore', () => {
     expect(kept).toContain('stage.20261210T150000001Z-8.json')
   })
 
+  it('keeps the newest backup when the clock does not move past the per-name limit, and refuses once the numbers run out (HID-569)', () => {
+    const store = storeAt({ now: () => Date.UTC(2026, 11, 10, 15, 0, 0) })
+    const backupsDir = path.join(dir, '.backups')
+    const version = (n: number) => ({ ...SAMPLE_PAD, widgets: [{ ...SAMPLE_PAD.widgets[0], label: `v${String(n)}` }] })
+    for (let n = 1; n <= 30; n += 1) expect(store.save('stage', version(n)).ok).toBe(true)
+    const kept = fs.readdirSync(backupsDir)
+    expect(kept).toHaveLength(20)
+    // 最後の上書きで退避した版(v29)が残っている。空いた番号に入れてすぐ消すことはない
+    const labels = kept.map(file => (JSON.parse(fs.readFileSync(path.join(backupsDir, file), 'utf8')) as { widgets: { label: string }[] }).widgets[0]?.label)
+    expect(labels).toContain('v29')
+    expect(labels).not.toContain('v9')
+    expect(kept).toContain('stage.20261210T150000000Z-28.json')
+
+    // 時計が止まったまま番号を使い切ったら、退避できないとして保存を断り、文書を変えない
+    fs.writeFileSync(path.join(backupsDir, 'stage.20261210T150000000Z-999.json'), '{}\n')
+    const refused = store.save('stage', SAMPLE_PAD)
+    expect(refused).toMatchObject({ ok: false, error: { kind: 'write-failed', name: 'stage' } })
+    expect(!refused.ok && refused.error.kind === 'write-failed' && refused.error.detail).toContain('is the clock stuck?')
+    const read = store.read('stage')
+    expect(read.ok && read.value.widgets[0]?.label).toBe('v30')
+  })
+
   it('rejects an invalid document without touching the existing file', () => {
     const store = storeAt()
     store.save('stage', SAMPLE_PAD)
