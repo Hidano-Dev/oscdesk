@@ -877,6 +877,17 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
       expect(fire.mock.calls.filter(([address]) => address.endsWith('/apply'))).toHaveLength(513)
     })
 
+    it('refuses a sendValues action whose unsent defaults overflow the bundle without expanding them all (PR #196 security review)', () => {
+      const apply = { id: 'apply', label: '', scope: 'all', address: 'apply', args: [{ type: 'T' }], sendValues: true }
+      const { manager, fireBundle, publish, save } = setupPaced()
+      save(many(0, [apply]))
+      save(many(300, [apply]))
+      publish.mockClear()
+      manager.handleUiFrame({ v: 1, type: 'osc.padAction', name: 'live', version: 'run1-2', widget: 'mb', action: 'apply' }, 'c1')
+      expect(fireBundle).not.toHaveBeenCalled()
+      expect(publish.mock.calls.map(([frame]) => frame)).toContainEqual(expect.objectContaining({ type: 'notice', code: 'pad-action-rejected' }))
+    })
+
     it('stops sending on stop, and the unsent defaults are not held', () => {
       const { manager, fire, saved, save, drain } = setupPaced()
       save(many(0))

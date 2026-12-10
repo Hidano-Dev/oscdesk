@@ -177,9 +177,24 @@ export function createPadManager(deps: {
    * (送る前にブリッジを閉じたら、保持値には残らない。PR #191 のレビュー)
    */
   // まだ送る意味のある送信待ちの初めの値か(行・欄・初めの値が今のパッドにあり、操作でまだ値を持っていない)。その欄を返す
+  // 採用中のパッドの UI で管理する行のキー(表ごと)。送信待ちを調べるたびに行を線形に探すと、1,000 行 × 16 欄で 1 回に数百万回の
+  // 比較になり、同期やアクションの連打でイベントループを占有する(PR #196 のセキュリティレビュー)。採用が変わったら作り直す
+  let rowKeyIndex: { pad: PadDocument; keys: Map<string, Set<string>> } | null = null
+  const uiRowKeys = (tableId: string): Set<string> | undefined => {
+    if (active === null) return undefined
+    if (rowKeyIndex?.pad !== active.pad) {
+      const keys = new Map<string, Set<string>>()
+      for (const widget of active.pad.widgets) {
+        if (widget.kind === 'table' && widget.rows.source === 'ui') keys.set(widget.id, new Set(widget.rows.keys.map(row => row.key)))
+      }
+      rowKeyIndex = { pad: active.pad, keys }
+    }
+    return rowKeyIndex.keys.get(tableId)
+  }
+
   const pendingColumn = (item: Extract<PendingRowChange, { kind: 'cell' }>) => {
     const table = active?.pad.widgets.find(candidate => candidate.id === item.widget)
-    if (table?.kind !== 'table' || table.rows.source !== 'ui' || !table.rows.keys.some(row => row.key === item.key)) return null
+    if (table?.kind !== 'table' || uiRowKeys(item.widget)?.has(item.key) !== true) return null
     const column = table.columns.find(candidate => candidate.id === item.column)
     if (column?.default === undefined || values.hasCell(item.widget, item.key, item.column)) return null
     return column
@@ -206,7 +221,7 @@ export function createPadManager(deps: {
     const messages: { address: string; args: OscArg[] }[] = []
     // 通常の送信待ちが保持できる分(保持値の上限の残り枠)だけを載せる。枠を超えた分は後で捨てられるので、同期先にだけ
     // ブリッジの持たない値が残る(PR #196 のレビュー)。並びは送信待ちと同じなので、通常の送信と同じものが枠に入る
-    let room = MAX_HELD_CELLS - values.snapshot().rows.length
+    let room = MAX_HELD_CELLS - values.heldCellCount()
     for (const item of pending.values()) {
       if (room <= 0) break
       if (item.kind !== 'cell') continue
@@ -290,7 +305,7 @@ export function createPadManager(deps: {
     }
     // 保持値の上限(MAX_HELD_CELLS)を超える初めの値は持てないので、そこで探すのをやめる(最大の文書では 200 万を超える欄を
     // 1 つずつ調べて警告を出し続け、イベントループを占有する。PR #191 のセキュリティレビュー)。警告はまとめて 1 件
-    let room = MAX_HELD_CELLS - values.snapshot().rows.length - [...pending.values()].filter(item => item.kind === 'cell').length
+    let room = MAX_HELD_CELLS - values.heldCellCount() - [...pending.values()].filter(item => item.kind === 'cell').length
     let lockedRows = 0
     let capped = false
     for (const { widget, key } of changes.added) {
@@ -339,16 +354,19 @@ export function createPadManager(deps: {
    * 「送り直す」を外した欄の初めの値よりトリガが先に届く。PR #191 のレビュー)。その表の行の一覧の送信待ちも、アクションが
    * 一覧を載せるなら除く。取り出したものは送れたら確定し、送れなければ送信待ちに戻す
    */
-  const takePendingDefaults = (tableId: string, key: string | undefined) => {
+  const takePendingDefaults = (tableId: string, key: string | undefined, bundleRoom: number) => {
     const taken: { id: string; item: PendingRowChange; result: Extract<PadSetResult, { ok: true }> }[] = []
     // 取り出す初めの値はまとめて確定するので、保持値の上限の残り枠をここで数える(1 つずつ確かめると、どれも同じ保持数で通って
     // 上限を超え、保存したファイルが読めなくなる。PR #196 のレビュー)。枠を超えた分は送信待ちに残す
-    let room = MAX_HELD_CELLS - values.snapshot().rows.length
+    let room = MAX_HELD_CELLS - values.heldCellCount()
     for (const [id, item] of pending) {
       if (room <= 0) break
       if (item.kind !== 'cell' || item.widget !== tableId || (key !== undefined && item.key !== key)) continue
       const result = materializeDefault(item)?.result ?? null
       if (result === null) continue
+      // bundle の残り枠を超えたら、残りを展開せずに断る(断られたアクションの連打で全部の送信待ちを毎回展開しない。
+      // PR #196 のセキュリティレビュー)
+      if (taken.length >= bundleRoom) return null
       taken.push({ id, item, result })
       room -= 1
     }
@@ -606,7 +624,12 @@ export function createPadManager(deps: {
           // sendValues は、まだ送っていない初めの値も行の値として先に載せる(行の一覧の後・保持値の前)
           const actionTable = active?.pad.widgets.find(candidate => candidate.id === frame.widget)
           const scope = actionTable?.kind === 'table' ? actionTable.actions?.find(candidate => candidate.id === frame.action)?.scope : undefined
-          const taken = planned.bundle ? takePendingDefaults(frame.widget, scope === 'row' ? frame.key ?? '' : undefined) : []
+          const bundleRoom = OSC_BATCH.MAX_MESSAGES - planned.messages.length
+          const taken = planned.bundle ? takePendingDefaults(frame.widget, scope === 'row' ? frame.key ?? '' : undefined, bundleRoom) : []
+          if (taken === null) {
+            reject(clientId, 'pad-action-rejected', `too-many-messages: over ${String(OSC_BATCH.MAX_MESSAGES)} with the defaults not sent yet`)
+            return true
+          }
           const messages = taken.length === 0 ? planned.messages : [
             ...planned.messages.slice(0, planned.keyList ? 1 : 0),
             ...taken.map(({ result }) => ({ address: result.address, args: result.args })),
