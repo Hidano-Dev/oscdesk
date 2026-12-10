@@ -111,7 +111,7 @@ export interface Palette {
   unsupported: PaletteUnsupported[]
   /** 項目を下に含むノード(項目そのものは除く)のうち DESCRIPTION を持つもの。項目の並びで最初に現れた順 */
   descriptions: PaletteDescription[]
-  /** 上限で切った件数(載せなかった項目の数) */
+  /** 上限で切った件数(載せなかったアドレスの数。項目と未対応の一覧のそれぞれで、1 アドレスを 1 回だけ数える) */
   dropped: number
 }
 
@@ -291,6 +291,9 @@ export function buildPalette(methods: readonly OscQueryMethod[], containers: rea
   // 部品にできると分かったアドレスと TYPE の組。書けるノードが部品にできるかはアドレスと TYPE だけで決まる(padWidgetFromNode)ので、
   // 同じ組の繰り返しは判定せずに飛ばせる。同じアドレスを何千も返すホストで判定(VALS の写しを含む)を繰り返さない
   const supportedKeys = new Set<string>()
+  // 項目の上限で載せなかったアドレス。同じアドレスのノードが続いても dropped を 1 回だけ数える(HID-570。未対応の一覧の側は
+  // unsupportedAddresses が同じことをしている)。数えないと「ほかに上限で載せなかった N 件」がノードの数だけ膨らむ
+  const droppedItemAddresses = new Set<string>()
   for (const method of methods) {
     if (method.access !== 2 && method.access !== 3) continue
     // 両方の席が埋まったアドレスはもう何も変えない
@@ -322,7 +325,11 @@ export function buildPalette(methods: readonly OscQueryMethod[], containers: rea
     }
     const kind = decided.kind
     if (items.length >= OSCQUERY.MAX_PALETTE_ITEMS) {
-      dropped += 1
+      supportedKeys.add(key)
+      if (!droppedItemAddresses.has(method.address)) {
+        droppedItemAddresses.add(method.address)
+        dropped += 1
+      }
       continue
     }
     itemAddresses.add(method.address)

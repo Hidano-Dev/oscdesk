@@ -251,6 +251,22 @@ describe('buildPalette', () => {
     }
   })
 
+  it('counts an address left out by the item limit once in dropped (HID-570)', () => {
+    const method = (address: string, type: string): OscQueryMethod => ({ address, type, access: 3, description: null, extendedType: null, range: [] })
+    const methods = [
+      ...Array.from({ length: OSCQUERY.MAX_PALETTE_ITEMS }, (_, index) => method(`/n${String(index)}`, 'f')),
+      // 上限の後に同じアドレスのノードが続いても(TYPE が違っても)1 アドレスとして数える
+      ...Array.from({ length: 2_000 }, () => method('/extra', 'f')),
+      method('/extra', 'i'),
+      method('/extra2', 'T'),
+      method('/extra', 'f'),
+    ]
+    const palette = buildPalette(methods)
+    expect(palette.items).toHaveLength(OSCQUERY.MAX_PALETTE_ITEMS)
+    expect(palette.unsupported).toEqual([])
+    expect(palette.dropped).toBe(2)
+  })
+
   it('rejects addresses with OSC pattern characters or non-ASCII', () => {
     expect(isPaletteAddress('/a/b_1')).toBe(true)
     for (const address of ['/a*', '/a b', '/日本', '/a//b', '/a/', 'a']) expect(isPaletteAddress(address)).toBe(false)
