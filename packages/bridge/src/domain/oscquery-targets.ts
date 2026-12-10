@@ -7,6 +7,7 @@ import {
   type DownstreamFrame,
   type OscQueryHostInfo,
   type OscQueryTargetView,
+  type PaletteDescription,
   type PaletteItem,
   type PaletteUnsupported,
   type UpstreamFrame,
@@ -89,6 +90,8 @@ interface TargetState {
   fetchedAt: number | null
   palette: PaletteItem[]
   unsupported: PaletteUnsupported[]
+  /** 候補を下に含むノードの説明(表の行の表示名。D-179) */
+  descriptions: PaletteDescription[]
   dropped: number
   /** 監視中の WebSocket と、その接続先(host:port)。HOST_INFO の WS_PORT・EXTENSIONS が変われば張り直す */
   watch: { handle: OscQueryWatch; key: string; token: object } | null
@@ -115,7 +118,12 @@ interface TargetState {
  * 候補を予算(JSON の大きさ)に収める。先頭から載せ、入らない項目は数えて落とす(dropped)。
  * 1 項目は VALS などで数十 KB になり得るので、件数だけでなく大きさで縛る
  */
-export function fitPalette(items: readonly PaletteItem[], unsupported: readonly PaletteUnsupported[], budget: number): { items: PaletteItem[]; unsupported: PaletteUnsupported[]; bytes: number; dropped: number } {
+export function fitPalette(
+  items: readonly PaletteItem[],
+  unsupported: readonly PaletteUnsupported[],
+  budget: number,
+  descriptions: readonly PaletteDescription[] = [],
+): { items: PaletteItem[]; unsupported: PaletteUnsupported[]; descriptions: PaletteDescription[]; bytes: number; dropped: number } {
   let bytes = 0
   let dropped = 0
   const keptItems: PaletteItem[] = []
@@ -138,7 +146,26 @@ export function fitPalette(items: readonly PaletteItem[], unsupported: readonly 
     bytes += size
     keptUnsupported.push(entry)
   }
-  return { items: keptItems, unsupported: keptUnsupported, bytes, dropped }
+  // 説明(D-179)は載せた項目の祖先のものだけを、項目の後に同じ予算で載せる(落とした項目の祖先の説明は運んでも使われない)
+  let ancestors: Set<string> | null = null
+  if (keptItems.length < items.length) {
+    ancestors = new Set()
+    for (const item of keptItems) {
+      for (let cut = item.address.lastIndexOf('/'); cut > 0; cut = item.address.lastIndexOf('/', cut - 1)) ancestors.add(item.address.slice(0, cut))
+    }
+  }
+  const keptDescriptions: PaletteDescription[] = []
+  for (const entry of descriptions) {
+    if (ancestors !== null && !ancestors.has(entry.address)) continue
+    const size = JSON.stringify(entry).length + 1
+    if (bytes + size > budget) {
+      dropped += 1
+      continue
+    }
+    bytes += size
+    keptDescriptions.push(entry)
+  }
+  return { items: keptItems, unsupported: keptUnsupported, descriptions: keptDescriptions, bytes, dropped }
 }
 
 export function createOscQueryTargets(deps: {
@@ -212,6 +239,7 @@ export function createOscQueryTargets(deps: {
     fetchedAt: target.fetchedAt === null ? null : new Date(target.fetchedAt).toISOString(),
     palette: target.palette,
     unsupported: target.unsupported,
+    descriptions: target.descriptions,
     dropped: target.dropped,
   })
 
@@ -355,11 +383,11 @@ export function createOscQueryTargets(deps: {
       if (!parsed.ok) throw new Error(`the namespace is not usable (${parsed.reason})`)
       // 候補は 1 ターゲットと全ターゲットの合計の両方の予算に収める。LAN の 1 台がインスタンスを 64 個告知して
       // それぞれ大きな名前空間を返すと、候補を抱え続けて全量のフレームも数百 MiB になるため
-      const built = buildPalette(parsed.methods)
+      const built = buildPalette(parsed.methods, parsed.containers)
       const others = [...targets.values()].reduce((sum, other) => other === target ? sum : sum + other.paletteBytes, 0)
       const budget = Math.max(0, Math.min(PALETTE_BYTES_PER_TARGET, PALETTE_BYTES_TOTAL - others))
-      const fitted = fitPalette(built.items, built.unsupported, budget)
-      const palette = { items: fitted.items, unsupported: fitted.unsupported, dropped: built.dropped + fitted.dropped }
+      const fitted = fitPalette(built.items, built.unsupported, budget, built.descriptions)
+      const palette = { items: fitted.items, unsupported: fitted.unsupported, descriptions: fitted.descriptions, dropped: built.dropped + fitted.dropped }
       target.paletteBytes = fitted.bytes
       if (fitted.dropped > 0) logWarn('(WARN, BRIDGE)', `OSCQuery target ${target.id}: dropped ${String(fitted.dropped)} palette item(s) over the size budget.`)
       const previousBoot = target.bootId
@@ -370,6 +398,7 @@ export function createOscQueryTargets(deps: {
       target.hostInfo = hostInfo
       target.palette = palette.items
       target.unsupported = palette.unsupported
+      target.descriptions = palette.descriptions
       target.dropped = palette.dropped
       target.status = 'ready'
       target.error = null
@@ -441,6 +470,7 @@ export function createOscQueryTargets(deps: {
     known.hostInfo = null
     known.palette = []
     known.unsupported = []
+    known.descriptions = []
     known.paletteBytes = 0
     known.dropped = 0
     known.fetchedAt = null
@@ -458,7 +488,7 @@ export function createOscQueryTargets(deps: {
     }
     const target: TargetState = {
       id, source, host, httpPort, name, oscPort: null, bootId: null, status: 'loading', error: null, fetchedAt: null,
-      palette: [], unsupported: [], dropped: 0, watch: null, pathEvents: false, abort: null, generation: 0,
+      palette: [], unsupported: [], descriptions: [], dropped: 0, watch: null, pathEvents: false, abort: null, generation: 0,
       refreshTimer: null, retryTimer: null, httpRetryMs: baseRetryMs, watchTimer: null, watchRetryMs: baseRetryMs, hostInfo: null, paletteBytes: 0, instances: new Set(),
     }
     targets.set(id, target)

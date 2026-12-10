@@ -1870,6 +1870,15 @@
 - **覆したもの**: D-169 の「パッドの採用では送らない」の一部(UI で管理する行を変えた同じパッドの採用し直しでは、行の一覧と足した行の初めの値を送る)
 - **テスト**: shared の `pad-document.test.ts`(合わない初めの値の理由・壊れた値域では二重に報告しない)・`pad-repair.test.ts`(初めの値だけを外す)・`protocol/pad-document-samples.json`(`table-column-defaults-and-send-values` と `reject-column-default-*`)、ブリッジの `pad-values.test.ts`(行の変化の検出・`sendValues` の並び)・`pad-manager.test.ts`(保存の直後の一覧と初めの値・初めの採用では送らない・削除と並べ替えは一覧だけ・`default` の無いパッドは変わらない・bundle で送る)・`pad-document-editor.test.ts`(合わなくなった初めの値を外す)・`surface-core.test.ts`(bundle・収まらないときの順の送信・予約アドレス・保存の送信の間引きと送る直前の取り直し)、E2E の `osc-pad.e2e.test.ts`
 
+### D-179: ターゲットが持つ行の表示名を行のノードの `DESCRIPTION` にし、候補を下に含むノードの説明を `osc.queryTargets` の `descriptions` で運ぶ(HID-558)
+
+- **背景**: D-164 で、ターゲットが持つ行(`rows.source: "target"`)はパスを ASCII の ID、表示名を `DESCRIPTION` にすると決めたが、SPA は行のキーをそのまま出していた。行のキーは ASCII に限る(`PAD_ROW_KEY_PATTERN`)ので、日本語の名前(フォーク a8-oscdesk の VP のメンバー名など)を出す手段が無かった。行のノード(`/vp/member/<キー>`)はふつう欄を束ねる書けない入れ物で、パレット(書けるノードだけ。D-168)に載らないため、SPA はその説明を知らなかった
+- **判断**: 名前空間を読むとき、メソッドでない入れ物のノードのうち `DESCRIPTION` を持つものも拾う(`parseOscQueryNamespace` の `containers`)。`buildPalette` は載せた候補の祖先のノード(入れ物でも、読むだけのメソッドでもよい。候補そのものは除く)のうち説明を持つものを `descriptions`(`{address, description}`。上限 4,096 件)にまとめ、ブリッジは `osc.queryTargets` のターゲットごとに載せる。候補と同じ JSON の大きさの予算に、候補の後で収め、予算で落とした候補の祖先の説明は載せない。SPA はターゲットが持つ行の表で、`<表のアドレス>/<キー>` の説明(`descriptions` か、行のノード自体が書ける候補ならその `description`。複数のターゲットにあれば先のもの)を行の表示名にし、キーを小さく添える。説明が無ければキーを出す。空の説明は載せない(スキーマで断る)
+- **理由**: 名前空間を保管しない(D-164)ので、SPA が行のノードの説明を知るにはブリッジがフレームに載せるしかない。全部の入れ物の説明を載せるとフレームが名前空間の大きさに比例して膨らむので、候補を下に含むノード(表の行・その親など、パッドに関わるものだけ)に絞る。祖先を全部載せる(表のアドレスの 1 段下だけに絞らない)のは、ブリッジがどのアドレスが表になるかを知らない(パッドの表のアドレスは利用者が決める)ため
+- **退けた案**: (a) 候補の項目に「親の説明」を持たせる — 同じ行の欄の数だけ同じ説明を繰り返す。(b) 行のノードを読むだけの候補としてパレットに載せる — パレットは書けるノード(置ける部品)の一覧で、置けない項目を混ぜると画面の候補とブリッジの判定(行のキーの拾い方。`padTargetRowKeys`)が食い違う。(c) 行のキーに非 ASCII を許す — OSCQuery のパスは ASCII に限る取り決め(HID-484 §6.9)で、OSC のアドレスにも使うため
+- **限界**: `descriptions` は省略してよい(古いブリッジ・手で組んだフレームには無い)ので、無ければ従来どおりキーを出す。保持値にだけ残っていて名前空間から消えた行は、説明を知らないのでキーを出す
+- **テスト**: `corepack pnpm test:fast`(`oscquery.test.ts`・`oscquery-targets.test.ts`・`pad-logic.test.ts`・`pad.dom.test.tsx`)。プロトコルの見本は `downstream-osc-query-targets` と `downstream-osc-query-targets-empty-description`
+
 ## 2026-12-10 ライセンス
 
 ### D-180: oscdesk と受け口のパッケージ `com.hidano.oscdesk`(oscdesk-unity)を MIT ライセンスにする(HID-562)

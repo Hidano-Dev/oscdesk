@@ -366,6 +366,17 @@ describe('createOscQueryTargets', () => {
     expect(fitted.bytes).toBe(size * 2)
   })
 
+  it('keeps only the descriptions of kept items within the same budget (D-179)', () => {
+    const item = { address: '/m/a/x', type: 'f', access: 3 as const, description: null, extendedType: null, range: [], kind: 'number' as const, hold: true }
+    const size = JSON.stringify(item).length + 1
+    const descriptions = [{ address: '/m/a', description: '山田' }, { address: '/m/b', description: '鈴木' }]
+    const fitted = fitPalette([item, { ...item, address: '/m/b/x' }], [], size + JSON.stringify(descriptions[0]).length + 1, descriptions)
+    // /m/b/x は予算で落ちたので、その行の説明も載せない
+    expect(fitted.items.map(entry => entry.address)).toEqual(['/m/a/x'])
+    expect(fitted.descriptions).toEqual([{ address: '/m/a', description: '山田' }])
+    expect(fitPalette([item], [], size, descriptions.slice(0, 1))).toMatchObject({ descriptions: [], dropped: 1 })
+  })
+
   it('shares a total palette budget across targets', async () => {
     // 1 項目およそ 1.5 KB の候補を 800 個(1 MiB を少し超える)返す名前空間
     const contents = Object.fromEntries(Array.from({ length: 800 }, (_, index) => [`n${String(index)}`, { TYPE: 's', ACCESS: 3, RANGE: [{ VALS: Array.from({ length: 6 }, () => 'v'.repeat(240)) }] }]))

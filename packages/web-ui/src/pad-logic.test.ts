@@ -74,6 +74,9 @@ describe('pad logic (D-170)', () => {
     const target: PadTableWidget = { ...table, rows: { source: 'target' } }
     expect(tableRows(target, ['m09', 'm01'], ['m01', 'm02']).map((row) => row.key)).toEqual(['m09', 'm01', 'm02'])
     expect(tableRows(table, ['zz'], []).map((row) => [row.key, row.label])).toEqual([['m01', 'Alice'], ['m02', 'Bob']])
+    // ターゲットが持つ行は、行のノードの DESCRIPTION があればそれを名前にする(D-179)
+    const describeNode = (address: string) => address === `${target.address}/m01` ? '山田' : undefined
+    expect(tableRows(target, [], ['m01', 'm02'], describeNode).map((row) => [row.key, row.label])).toEqual([['m01', '山田'], ['m02', 'm02']])
   })
 
   it('reads a bulk toggle as on only when every row is on', () => {

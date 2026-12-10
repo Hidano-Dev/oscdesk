@@ -94,7 +94,19 @@ describe('parseOscQueryNamespace', () => {
         { address: '/a/b', type: 'f', access: 3, description: null, extendedType: null, range: [{ min: 0, max: 1, vals: null }] },
         { address: '/renamed', type: 'i', access: 2, description: null, extendedType: ['x.y'], range: [] },
       ],
+      containers: [],
     })
+  })
+
+  it('keeps the DESCRIPTION of containers but not of the root or of containers without one (D-179)', () => {
+    const result = parseOscQueryNamespace({
+      DESCRIPTION: 'root',
+      CONTENTS: {
+        member: { DESCRIPTION: 'メンバー', CONTENTS: { m01: { DESCRIPTION: '山田', CONTENTS: { active: { TYPE: 'T', ACCESS: 3 } } }, m02: { DESCRIPTION: '', CONTENTS: {} } } },
+        plain: { CONTENTS: { x: { TYPE: 'f', ACCESS: 3 } } },
+      },
+    })
+    expect(result.ok && result.containers).toEqual([{ address: '/member', description: 'メンバー' }, { address: '/member/m01', description: '山田' }])
   })
 
   it('treats an absent, empty-array and empty-object VALUE alike (HID-484 §6.2)', () => {
@@ -106,7 +118,7 @@ describe('parseOscQueryNamespace', () => {
 
   it('drops attributes of the wrong type instead of rejecting the node', () => {
     const result = parseOscQueryNamespace({ CONTENTS: { x: { TYPE: 5, ACCESS: 9, DESCRIPTION: ['no'], RANGE: [null, { VALS: [1, {}] }] } } })
-    expect(result).toEqual({ ok: true, methods: [{ address: '/x', type: null, access: null, description: null, extendedType: null, range: [null, { min: null, max: null, vals: [1] }] }] })
+    expect(result).toEqual({ ok: true, methods: [{ address: '/x', type: null, access: null, description: null, extendedType: null, range: [null, { min: null, max: null, vals: [1] }] }], containers: [] })
   })
 
   it('stops at the depth and node-count limits', () => {
@@ -155,6 +167,32 @@ describe('buildPalette', () => {
       { address: '/hidden', type: shown, reason: 'unsupported-type' },
       { address: '/long', type: shown, reason: 'unsupported-type' },
       { address: '/wide', type: shown, reason: 'unsupported-type' },
+    ])
+  })
+
+  it('describes the ancestors of the items that have a DESCRIPTION, but not the items themselves (D-179)', () => {
+    const parsed = parseOscQueryNamespace({
+      CONTENTS: {
+        member: {
+          DESCRIPTION: 'メンバー',
+          CONTENTS: {
+            m01: { DESCRIPTION: '山田', CONTENTS: { active: { TYPE: 'T', ACCESS: 3, DESCRIPTION: '有効' }, level: { TYPE: 'f', ACCESS: 3 } } },
+            // 行のノードが読むだけのメソッドでも説明を使う
+            m02: { TYPE: 's', ACCESS: 1, DESCRIPTION: '鈴木', CONTENTS: { active: { TYPE: 'T', ACCESS: 3 } } },
+            // 行のノードそのものが書ける項目なら、項目の description が運ぶので descriptions には載せない
+            m03: { TYPE: 'T', ACCESS: 3, DESCRIPTION: '佐藤', CONTENTS: { active: { TYPE: 'T', ACCESS: 3 } } },
+            // 書ける項目を含まないノードの説明は載せない
+            m04: { DESCRIPTION: '田中', CONTENTS: { info: { TYPE: 's', ACCESS: 1 } } },
+          },
+        },
+      },
+    })
+    if (!parsed.ok) throw new Error('parse failed')
+    expect(buildPalette(parsed.methods).descriptions).toEqual([{ address: '/member/m02', description: '鈴木' }])
+    expect(buildPalette(parsed.methods, parsed.containers).descriptions).toEqual([
+      { address: '/member/m01', description: '山田' },
+      { address: '/member', description: 'メンバー' },
+      { address: '/member/m02', description: '鈴木' },
     ])
   })
 

@@ -1259,3 +1259,11 @@ node packages/mock-unity/dist/mock-unity.js --listen-port 7090 --reply-host 127.
 4. `keys` を `b` だけにして保存し直す。**期待**: `/mb/keys`(`b`)だけが届く。行の名前(`label`)だけを変えた保存では何も届かない
 5. 最新の `osc.padDocument` の `version` で `{"v":1,"type":"osc.padAction","name":"mb","version":"<version>","widget":"mb","action":"apply","key":"b"}` を送る。**期待**: `/mb/keys` → `/mb/b/host` → `/mb/b/port` → `/mb/b/apply` の順にエコーが届き、送信ログ(`osc.sentLog`)ではこの 4 件が同じ `batch`(`size: 4`)に並ぶ
 6. パッドの JSON で `port` の `default` を `0` にして保存する。**期待**: `pad-rejected`(`default is out of range`)で断られ、パッドは変わらない
+
+## HID-558: ターゲットが持つ行を行のノードの `DESCRIPTION` で出す(D-179)
+
+自動テスト: `corepack pnpm test`。shared の `oscquery.test.ts`(入れ物の説明・候補の祖先の説明)・`wire.test.ts` と `protocol/wire-samples.json`(`downstream-osc-query-targets`・`downstream-osc-query-targets-empty-description`)、ブリッジの `oscquery-targets.test.ts`(予算)、SPA の `pad-logic.test.ts`・`pad.dom.test.tsx`(行の名前)、E2E の `tests/e2e/oscquery.e2e.test.ts`。**認証が無いため信頼できる LAN 内でのみ試すこと。インターネットや信頼できないネットワークへ公開しない。** 画面は開発用の軽量ブラウザ(Playwright の Chromium など)で確かめる。
+
+1. 次の内容を `member-ns.json` に保存し、mock-unity を `--oscquery-port 7100 --oscquery-namespace member-ns.json` で、ブリッジを設定の `oscQuery.targets` に `{"host":"127.0.0.1","port":7100}` を足して起動する: `{"CONTENTS":{"member":{"CONTENTS":{"m01":{"DESCRIPTION":"山田","CONTENTS":{"active":{"TYPE":"T","ACCESS":3}}},"m02":{"CONTENTS":{"active":{"TYPE":"T","ACCESS":3}}}}}}}`
+2. 「パッド」のタブで編集を入れ、表(アドレス `/member`、Inspector の行の出どころ「ターゲットが持つ行(OSCQuery)」、欄 `active` のトグル)を置いて保存する。**期待**: 表の行 `m01` は太字の名前が「山田」で、その横に小さく `m01` が出る。`m02` は説明が無いので名前が `m02`(キーの添え書きは無い)
+3. `member-ns.json` の `"山田"` を `"佐藤"` に書き換えて保存する。**期待**: mock-unity の `PATH_CHANGED` でブリッジが木を読み直し、行 `m01` の名前が「佐藤」に替わる(編集中ならパレットの「再読み込み」を押してもよい)
