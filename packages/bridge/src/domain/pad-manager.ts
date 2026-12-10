@@ -486,13 +486,21 @@ export function createPadManager(deps: {
       reject(clientId, 'pad-delete-rejected', formatStoreError({ kind: 'not-found', name }, 'pad'))
       return
     }
+    const listed = deps.store.list()
+    // 採用中の名前が消すファイルを指しているか。大文字小文字を区別しないファイルシステムでは `LIVE` で読み込んだ `live.json` が
+    // `LIVE` のまま採用されている(PR #201 のレビュー)。採用中の名前に大文字小文字まで一致するファイルが別に無く、大文字小文字を
+    // 除いて同じ名前なら同じファイルとみなす(区別するファイルシステムで `Live` と `live` が両方あれば、別のパッドとして扱う)
+    const wasActive = active !== null && (active.name === name
+      || (!listed.includes(active.name) && active.name.toLowerCase() === name.toLowerCase()))
+    const activeName = active?.name
     const removed = deps.store.remove(name)
     if (!removed.ok) {
       reject(clientId, 'pad-delete-rejected', formatStoreError(removed.error, 'pad'))
       return
     }
     deps.valuesStore?.delete(name)
-    const wasActive = active?.name === name
+    // 採用中の名前で書いた保持値のファイルも消す(区別しないファイルシステムでは同じファイル)
+    if (wasActive && activeName !== undefined && activeName !== name) deps.valuesStore?.delete(activeName)
     if (wasActive) {
       active = null
       values.clear()

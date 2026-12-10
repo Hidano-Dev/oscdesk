@@ -1041,6 +1041,35 @@ describe('deleting a saved pad (HID-568・D-185)', () => {
     expect(store.list()).toEqual(['live'])
   })
 
+  it('un-adopts a pad adopted under another case of the deleted file name (case-insensitive file systems, PR #201)', () => {
+    // 大文字小文字を区別しないファイルシステムを模す: 名前を小文字にして保管する
+    const real = createNamedJsonStore({ dir, schema: PadDocumentStoredSchema, upgrade: upgradePadDocument, logInfo: vi.fn() })
+    const store = { ...real, read: (name: string, options?: { repair?: boolean }) => real.read(name.toLowerCase(), options), save: (name: string, input: unknown) => real.save(name.toLowerCase(), input) }
+    const publish = vi.fn<(frame: DownstreamFrame, target?: string) => void>()
+    const saved = new Map<string, PersistedPadValues>()
+    const valuesStore = { load: (name: string) => saved.get(name) ?? null, save: (name: string, values: PersistedPadValues) => saved.set(name, values), delete: (name: string) => { saved.delete(name) } }
+    const manager = createPadManager({ store, activeStore: createPadActiveFile({ dir, fs }), publish, fire: () => ({ ok: true }), valuesStore, logInfo: vi.fn(), logWarn: vi.fn(), epoch: 'run1' })
+    manager.handleUiFrame({ v: 1, type: 'osc.padSave', name: 'live', pad: V2 }, 'c1')
+    manager.handleUiFrame({ v: 1, type: 'osc.padLoad', name: 'LIVE' }, 'c1')
+    manager.handleUiFrame({ v: 1, type: 'osc.padSet', name: 'LIVE', version: 'run1-2', widget: 'level', value: 0.5 } as unknown as UpstreamFrame, 'c1')
+    expect(saved.has('LIVE')).toBe(true)
+    publish.mockClear()
+
+    manager.handleUiFrame({ v: 1, type: 'osc.padDelete', name: 'live' }, 'c1')
+    expect(publish.mock.calls[0]).toEqual([{ v: 1, type: 'osc.padList', names: [], active: null }])
+    expect(saved.has('LIVE')).toBe(false)
+    expect(manager.exportProject()).toBeNull()
+  })
+
+  it('keeps a pad with another case adopted when it has its own file (case-sensitive file systems)', () => {
+    const { manager, publish, store } = setupV2()
+    manager.handleUiFrame({ v: 1, type: 'osc.padSave', name: 'Live', pad: V2 }, 'c1')
+    publish.mockClear()
+    manager.handleUiFrame({ v: 1, type: 'osc.padDelete', name: 'live' }, 'c1')
+    expect(publish.mock.calls[0]).toEqual([{ v: 1, type: 'osc.padList', names: ['Live'], active: 'Live' }])
+    expect(store.list()).toEqual(['Live'])
+  })
+
   it('clears a selection file that points at the deleted pad even when its restore failed', () => {
     const { manager, publish, create } = setupV2()
     manager.handleUiFrame({ v: 1, type: 'osc.padSave', name: 'broken', pad: V2 }, 'c1')
