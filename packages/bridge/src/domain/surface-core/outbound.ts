@@ -16,7 +16,6 @@ export interface OutboundPart {
   sendBatch(messages: { address: string; args: OscArg[] }[], clientId: ClientId, holder: string | undefined): void
   firePad(address: string, args: readonly OscArg[], origin?: 'pad' | 'ui'): { ok: true } | { ok: false; reason: string }
   firePadBundle(messages: readonly { address: string; args: readonly OscArg[] }[], origin?: 'pad' | 'ui'): { ok: true } | { ok: false; reason: string }
-  firePadPaced(items: readonly (() => { address: string; args: readonly OscArg[] } | null)[], origin?: 'pad' | 'ui'): void
   sendSync(to: SyncTarget, reason: SyncReason, current: () => readonly { address: string; args: readonly OscArg[] }[] | null, onComplete?: () => void): void
 }
 
@@ -133,31 +132,6 @@ export function outboundPart(core: Core): OutboundPart {
     }
     if (unbundled.length > 0) sendEach(unbundled)
     return { ok: true }
-  }
-
-  /**
-   * パッドの保存で変わった行の一覧と足した行の初めの値(HID-557)を、同期と同じく SYNC_MESSAGES_PER_STEP 件ずつ SYNC_STEP_MS おきに
-   * 全宛先へ送る。最大 1,000 行 × 16 欄を一度に撒くと受け側のソケットのバッファがあふれて値が落ちる(PR #191 のセキュリティレビュー)。
-   * 1 段目は呼び出しの中で送る(小さな表は今までどおりすぐ届く)。items は送る直前に今の値を取り直す関数で、null は送らない
-   * (途中で操作された値を始めの値で上書きしない・消した行へ送らない)。予約アドレスは送らない(firePad と同じ)
-   */
-  const firePadPaced = (items: readonly (() => { address: string; args: readonly OscArg[] } | null)[], origin: 'pad' | 'ui' = 'pad') => {
-    let index = 0
-    const step = () => {
-      if (core.stopped) return
-      const end = Math.min(index + SYNC_MESSAGES_PER_STEP, items.length)
-      for (; index < end; index += 1) {
-        const message = items[index]!()
-        if (message === null) continue
-        if (isInternalAddress(message.address)) {
-          logWarn('(WARN, BRIDGE)', `Not sending "${message.address}": reserved address.`)
-          continue
-        }
-        sendToAllTargets(origin, message.address, ...message.args)
-      }
-      if (index < items.length) setTimeoutFn(step, SYNC_STEP_MS)
-    }
-    step()
   }
 
   // 進行中の同期(送り先の host:port ごと)。新しい同期を始めたら、同じ送り先の古い同期の残りの段は送らない(続けて起動を
@@ -369,7 +343,7 @@ export function outboundPart(core: Core): OutboundPart {
     step(true)
   }
 
-  return { sendMessage, sendLogged, sendToAllTargets, rejectBatch, sendBatch, firePad, firePadBundle, firePadPaced, sendSync }
+  return { sendMessage, sendLogged, sendToAllTargets, rejectBatch, sendBatch, firePad, firePadBundle, sendSync }
 }
 
 // 同期で送った引数と今の値が同じか。届く形(型タグと値)で比べる(i の 1 と T は別物。b はバイト列で比べる)

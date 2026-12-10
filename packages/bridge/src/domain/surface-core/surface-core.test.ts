@@ -10,7 +10,6 @@ import {
 
 import { OscUiRouter } from '../osc-ui-router'
 import { createSurfaceCore, type BridgeConfig } from './'
-import { SYNC_MESSAGES_PER_STEP } from './context'
 
 const BRIDGE_CONFIG: BridgeConfig = {
   unity: { name: 'unity', host: '127.0.0.1', sendPort: 9000, secondary: [] },
@@ -559,26 +558,6 @@ describe('OSC pad presses (D-080)', () => {
     expect(core.firePadBundle(many)).toEqual({ ok: false, reason: 'too-many-messages: 513 (limit 512)' })
     expect(sendBundleFn).not.toHaveBeenCalled()
     expect(sendFn).not.toHaveBeenCalled()
-  })
-
-  it('paces the row changes of a pad save like a sync: the first step at once, the rest every step (HID-557)', () => {
-    const timers: (() => void)[] = []
-    const { core, sendFn } = makeCore({ logInfo: vi.fn(), setTimeoutFn: callback => { timers.push(callback) } })
-    let late = 0
-    const items = [
-      ...Array.from({ length: SYNC_MESSAGES_PER_STEP + 3 }, (_, index) => () => ({ address: `/mb/k${String(index)}/port`, args: [{ type: 'i' as const, value: index + late }] })),
-      () => null,
-      () => ({ address: '/sys/ping', args: [] }),
-    ]
-    core.firePadPaced(items)
-    expect(sendFn).toHaveBeenCalledTimes(SYNC_MESSAGES_PER_STEP)
-    expect(timers).toHaveLength(1)
-    // 送る直前に今の値を取り直す(間引いている間に操作された値を始めの値で上書きしない)
-    late = 100
-    timers.shift()!()
-    expect(sendFn).toHaveBeenCalledTimes(SYNC_MESSAGES_PER_STEP + 3)
-    expect(sendFn).toHaveBeenLastCalledWith('127.0.0.1', 9000, `/mb/k${String(SYNC_MESSAGES_PER_STEP + 2)}/port`, { type: 'i', value: SYNC_MESSAGES_PER_STEP + 102 })
-    expect(timers).toHaveLength(0)
   })
 
   it('refuses a bundle with a reserved address without sending any of it (HID-557)', () => {

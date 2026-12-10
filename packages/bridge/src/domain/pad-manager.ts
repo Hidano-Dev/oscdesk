@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 
 import {
   isInternalAddress,
+  OSC_BATCH,
   OSC_PAD_FORMAT,
   OSC_PAD_VERSION,
   type DownstreamFrame,
@@ -17,7 +18,11 @@ import { describeLockRef } from './lock-manager'
 import { formatStoreError, type NamedJsonStore } from './named-store'
 import { applyPadDocumentEdit, type PadDocumentEditResult } from './pad-document-editor'
 import { resendTargetKey, type PadResendSettings } from './pad-resend'
-import { createPadValues, keyListMessage, padArgsToOsc, uiRowChanges, withAddresses, type PadValueEntries, type PersistedPadValues } from './pad-values'
+import {
+  createPadValues, keyListMessage, MAX_HELD_CELLS, padArgsToOsc, uiRowChanges, withAddresses,
+  type PadSetResult, type PadValueEntries, type PersistedPadValues,
+} from './pad-values'
+import { SYNC_MESSAGES_PER_STEP, SYNC_STEP_MS } from './surface-core/context'
 
 type ClientId = string
 type LogFn = (message?: unknown, ...optionalParams: unknown[]) => void
@@ -68,6 +73,8 @@ export interface PadManager {
   isLockableRef(ref: LockRef): boolean
   /** そのアドレスへの送信が当たるパッドのロックの単位(core の osc.message・osc.batch でも確かめる) */
   lockRefsOfAddress(address: string): LockRef[]
+  /** 終了。保存で変わった行の送信待ちを捨てる(閉じたソケットへ送らない。送っていない初めの値は保持値に入っていない) */
+  stop(): void
 }
 
 // UI が最後に操作してからこの間は、遅れて届く旧いエコーを食い違いとして警告しない(surface-core の ECHO_SETTLE_MS と同じ)
@@ -96,11 +103,8 @@ export function createPadManager(deps: {
   fire: FirePad
   /** sendValues の表のアクションの送信(HID-557)。省くと fire で順に送る */
   fireBundle?: FirePadBundle
-  /**
-   * 保存で変わった行の一覧と足した行の初めの値の送信(HID-557)。同期と同じ間隔で区切って送る(最大 1,000 行 × 16 欄を一度に撒かない)。
-   * items は送る直前に今の値を取り直す関数。省くと fire で続けて送る
-   */
-  firePaced?: (items: readonly (() => { address: string; args: readonly OscArg[] } | null)[], origin?: 'pad' | 'ui') => void
+  /** 保存で変わった行の一覧と足した行の初めの値を間をおいて送るためのタイマー(HID-564)。省くと setTimeout */
+  setTimeoutFn?: (callback: () => void, ms: number) => unknown
   /** 保持値の保存先。省くと保存も復元もしない */
   valuesStore?: PadValuesStore
   /** 自動の再送の設定(D-165)。省くと自動の再送をしない */
@@ -159,60 +163,218 @@ export function createPadManager(deps: {
     if (active !== null) deps.valuesStore?.save(active.name, values.snapshot())
   }
 
+  // 保存で変わった行の一覧と足した行の初めの値の送信待ち(HID-557・HID-564)。採用中のパッドに 1 本だけ持ち、同期と同じく
+  // SYNC_MESSAGES_PER_STEP 件ずつ SYNC_STEP_MS おきに送る。保存のたびに別の列を作ると、並行して走って全体では間引きにならない。
+  // 同じパッドの保存し直しは重複を除いて足し(送っていない初めの値を捨てない)、別のパッドへの切り替え・取り込みでは捨てる
+  // (取り込みは送らない。D-176)。キーは l:<表> と c:<表>/<行>/<欄>。並びは足した順(行の一覧が先)
+  type PendingRowChange = { kind: 'list'; table: string } | { kind: 'cell'; widget: string; key: string; column: string }
+  const pending = new Map<string, PendingRowChange>()
+  let pumpTimer = false
+  let stopped = false
+  const setTimeoutFn = deps.setTimeoutFn ?? setTimeout
+  const cellKey = (widget: string, key: string, column: string) => `c:${widget}\u0000${key}\u0000${column}`
+
+  /**
+   * 送信待ちの初めの値 1 つを、送るメッセージと保持値への確定に直す。送る時点で決める: 操作でもう値を持つマス・消した行や欄・
+   * 初めの値を外した欄・ほかのブラウザが操作中の行・予約アドレスは送らない。保持値に入れるのは送れたとき(commit)だけ
+   * (送る前にブリッジを閉じたら、保持値には残らない。PR #191 のレビュー)
+   */
+  // まだ送る意味のある送信待ちの初めの値か(行・欄・初めの値が今のパッドにあり、操作でまだ値を持っていない)。その欄を返す
+  // 採用中のパッドの UI で管理する行のキー(表ごと)。送信待ちを調べるたびに行を線形に探すと、1,000 行 × 16 欄で 1 回に数百万回の
+  // 比較になり、同期やアクションの連打でイベントループを占有する(PR #196 のセキュリティレビュー)。採用が変わったら作り直す
+  let rowKeyIndex: { pad: PadDocument; keys: Map<string, Set<string>> } | null = null
+  const uiRowKeys = (tableId: string): Set<string> | undefined => {
+    if (active === null) return undefined
+    if (rowKeyIndex?.pad !== active.pad) {
+      const keys = new Map<string, Set<string>>()
+      for (const widget of active.pad.widgets) {
+        if (widget.kind === 'table' && widget.rows.source === 'ui') keys.set(widget.id, new Set(widget.rows.keys.map(row => row.key)))
+      }
+      rowKeyIndex = { pad: active.pad, keys }
+    }
+    return rowKeyIndex.keys.get(tableId)
+  }
+
+  const pendingColumn = (item: Extract<PendingRowChange, { kind: 'cell' }>) => {
+    const table = active?.pad.widgets.find(candidate => candidate.id === item.widget)
+    if (table?.kind !== 'table' || uiRowKeys(item.widget)?.has(item.key) !== true) return null
+    const column = table.columns.find(candidate => candidate.id === item.column)
+    if (column?.default === undefined || values.hasCell(item.widget, item.key, item.column)) return null
+    return column
+  }
+
+  const materializeDefault = (item: Extract<PendingRowChange, { kind: 'cell' }>, warn = true) => {
+    const column = pendingColumn(item)
+    if (column?.default === undefined) return null
+    // ロックは保存したときに確かめてある(enqueue)。送る時点では確かめない: 後からロックした人が操作した値は hasCell で送らず、
+    // 確かめると同期へ先に載せた初めの値が、通常の送信で捨てられて同期先にだけ残る(PR #196 のレビュー)
+    const result = values.setCell(item.widget, item.key, item.column, column.default)
+    const refused = !result.ok ? result.reason : isInternalAddress(result.address) ? `internal-address: ${result.address}` : null
+    if (refused !== null || !result.ok) {
+      if (warn) logWarn('(WARN, BRIDGE)', `Default of ${item.widget}[${item.key}].${item.column} not sent: ${refused ?? ''}`)
+      return null
+    }
+    return { result, resend: column.resend !== false }
+  }
+
+  /**
+   * 同期に加える、送信待ちの「送り直す」欄の初めの値(保持値にはまだ無い)。保存の直後の同期が送信待ちを残したまま end を送ると、
+   * 通常の送り先でない PC には残りが届かない(PR #196 のレビュー)。送信待ちからは外さない(通常の送り先へはそのまま送る)
+   */
+  const pendingSyncMessages = () => {
+    const messages: { address: string; args: OscArg[] }[] = []
+    // 通常の送信待ちが保持できる分(保持値の上限の残り枠)だけを載せる。枠を超えた分は後で捨てられるので、同期先にだけ
+    // ブリッジの持たない値が残る(PR #196 のレビュー)。並びは送信待ちと同じなので、通常の送信と同じものが枠に入る
+    let room = MAX_HELD_CELLS - values.heldCellCount()
+    for (const item of pending.values()) {
+      if (room <= 0) break
+      if (item.kind !== 'cell') continue
+      const taken = materializeDefault(item, false)
+      if (taken === null) continue
+      room -= 1
+      if (taken.resend) messages.push({ address: taken.result.address, args: taken.result.args })
+    }
+    return messages
+  }
+
+  const publishCommitted = (committed: PadValueEntries) => {
+    if (committed.widgets.length === 0 && committed.rows.length === 0) return
+    publishIf(valuesFrame(false, committed))
+    persistValues()
+  }
+
+  const pumpRowChanges = () => {
+    pumpTimer = false
+    if (active === null || stopped) {
+      pending.clear()
+      return
+    }
+    const committed: PadValueEntries = { widgets: [], rows: [] }
+    let sent = 0
+    for (const [id, item] of pending) {
+      if (sent >= SYNC_MESSAGES_PER_STEP) break
+      pending.delete(id)
+      if (item.kind === 'list') {
+        const table = active.pad.widgets.find(candidate => candidate.id === item.table)
+        const message = table?.kind === 'table' ? keyListMessage(table) : null
+        if (message === null) continue
+        const result = deps.fire(message.address, message.args, 'pad')
+        if (!result.ok) logWarn('(WARN, BRIDGE)', `Row list of pad "${active.name}" not sent to ${message.address}: ${result.reason}`)
+        sent += 1
+        continue
+      }
+      const result = materializeDefault(item)?.result ?? null
+      if (result === null) continue
+      const fired = deps.fire(result.address, result.args, 'pad')
+      sent += 1
+      if (!fired.ok) {
+        logWarn('(WARN, BRIDGE)', `Default of ${item.widget}[${item.key}].${item.column} not sent: ${fired.reason}`)
+        continue
+      }
+      const { changed, entries } = result.commit()
+      if (changed) {
+        committed.widgets.push(...entries.widgets)
+        committed.rows.push(...entries.rows)
+      }
+    }
+    publishCommitted(committed)
+    if (pending.size > 0) {
+      pumpTimer = true
+      setTimeoutFn(pumpRowChanges, SYNC_STEP_MS)
+    }
+  }
+
   /**
    * 同じパッドの採用し直しで UI で管理する行が変わったら、ターゲットへ知らせる(HID-557)。行の一覧が変わった表は keysAddress へ
    * 今の一覧を 1 メッセージ送り(同期の合図は付けない。行を消したことを次の同期まで知らないままにしない)、足した行は初めの値
-   * (default)のある欄を保持値に入れて送る。送れた値だけを保持値に入れる(操作の値と同じ)。保持値が変わったかを返す
+   * (default)のある欄を送って保持値に入れる。1 段目はここですぐ送り、残りは間をおいて送る
    */
-  const announceRowChanges = (name: string, previous: PadDocument, pad: PadDocument, clientId: ClientId): boolean => {
+  const announceRowChanges = (previous: PadDocument, pad: PadDocument, clientId: ClientId) => {
     const changes = uiRowChanges(previous, pad)
-    // 送るものは送る直前に今の値を取り直す(間引いて送る間に操作された値を初めの値で上書きしない・消した行や別のパッドへ送らない)。
-    // 行の一覧は値より先に送る(D-169 の並び)
-    const items: (() => { address: string; args: readonly OscArg[] } | null)[] = []
-    for (const message of changes.keyLists) {
-      const widget = pad.widgets.find(candidate => candidate.kind === 'table' && candidate.rows.source === 'ui' && candidate.rows.keysAddress === message.address)
-      const tableId = widget?.id
-      items.push(() => {
-        if (active?.name !== name || tableId === undefined) return null
-        const table = active.pad.widgets.find(candidate => candidate.id === tableId)
-        return table?.kind === 'table' ? keyListMessage(table) : null
-      })
+    // 消した行・操作で値を持ったマスの送信待ちを先に外す(残すと、上限の残り枠を占めて新しい行の初めの値を捨てる。PR #196 のレビュー)
+    for (const [id, item] of pending) {
+      if (item.kind === 'cell' && pendingColumn(item) === null) pending.delete(id)
     }
-    let changed = false
+    for (const message of changes.keyLists) {
+      // keysAddress は表をまたいで重ならない(パッドの検証)ので、アドレスで表を引ける
+      const table = pad.widgets.find(candidate => candidate.kind === 'table' && candidate.rows.source === 'ui' && candidate.rows.keysAddress === message.address)
+      if (table === undefined) continue
+      // 新しい一覧は、その表の送信待ちの初めの値すべてより先に送る(行の根を変えた保存では、送信待ちのマスは新しいアドレスで
+      // 送られる。一覧より先に届くと、一覧を受けて行を用意するターゲットが値を落とす。PR #196 のレビュー)
+      const cells = [...pending].filter(([, item]) => item.kind === 'cell' && item.widget === table.id)
+      for (const [id] of cells) pending.delete(id)
+      pending.delete(`l:${table.id}`)
+      pending.set(`l:${table.id}`, { kind: 'list', table: table.id })
+      for (const [id, item] of cells) pending.set(id, item)
+    }
+    // 保持値の上限(MAX_HELD_CELLS)を超える初めの値は持てないので、そこで探すのをやめる(最大の文書では 200 万を超える欄を
+    // 1 つずつ調べて警告を出し続け、イベントループを占有する。PR #191 のセキュリティレビュー)。警告はまとめて 1 件
+    let room = MAX_HELD_CELLS - values.heldCellCount() - [...pending.values()].filter(item => item.kind === 'cell').length
+    let lockedRows = 0
+    let capped = false
     for (const { widget, key } of changes.added) {
+      if (room <= 0) {
+        capped = true
+        break
+      }
       const table = pad.widgets.find(candidate => candidate.id === widget)
       if (table?.kind !== 'table') continue
       // ほかのブラウザが操作中の行へは初めの値を送らない(保存を通して行のロックを素通りさせない。HID-378。PR #191 のレビュー)
-      const locked = lockRejection([{ widget, key }], clientId, undefined)
-      if (locked !== null) {
-        logWarn('(WARN, BRIDGE)', `Defaults of ${widget}[${key}] not sent: ${locked}`)
+      if (lockRejection([{ widget, key }], clientId, undefined) !== null) {
+        lockedRows += 1
         continue
       }
       for (const column of table.columns) {
         // ターゲットが持つ行から UI で管理する行に変えた表などで、引き継いだ値は初めの値で上書きしない
         if (column.default === undefined || values.hasCell(widget, key, column.id)) continue
-        const result = values.setCell(widget, key, column.id, column.default)
-        // 送れない値(予約アドレス)は保持値に入れない(送れた値だけを保持値に入れる。操作の値と同じ)
-        const refused = !result.ok ? result.reason : isInternalAddress(result.address) ? `internal-address: ${result.address}` : null
-        if (refused !== null || !result.ok) {
-          logWarn('(WARN, BRIDGE)', `Default of ${widget}[${key}].${column.id} not sent: ${refused ?? ''}`)
-          continue
+        const id = cellKey(widget, key, column.id)
+        if (pending.has(id)) continue
+        if (room <= 0) {
+          capped = true
+          break
         }
-        if (result.commit().changed) changed = true
-        const columnId = column.id
-        items.push(() => (active?.name === name ? values.cellMessage(widget, key, columnId) : null))
+        pending.set(id, { kind: 'cell', widget, key, column: column.id })
+        room -= 1
       }
     }
-    if (deps.firePaced !== undefined) deps.firePaced(items, 'pad')
-    else {
-      for (const item of items) {
-        const message = item()
-        if (message === null) continue
-        const sent = deps.fire(message.address, message.args, 'pad')
-        if (!sent.ok) logWarn('(WARN, BRIDGE)', `Pad "${name}" row change not sent to ${message.address}: ${sent.reason}`)
-      }
+    if (lockedRows > 0) logWarn('(WARN, BRIDGE)', `Defaults of ${String(lockedRows)} added row(s) of pad "${active?.name ?? ''}" not sent: locked by another browser.`)
+    if (capped) logWarn('(WARN, BRIDGE)', `Defaults of pad "${active?.name ?? ''}" beyond the held value limit (${String(MAX_HELD_CELLS)}) not sent.`)
+    if (!pumpTimer && pending.size > 0) pumpRowChanges()
+  }
+
+  const flushPendingKeyList = (tableId: string) => {
+    const item = pending.get(`l:${tableId}`)
+    if (item === undefined) return
+    pending.delete(`l:${tableId}`)
+    const table = active?.pad.widgets.find(candidate => candidate.id === tableId)
+    const message = table?.kind === 'table' ? keyListMessage(table) : null
+    if (message === null) return
+    const result = deps.fire(message.address, message.args, 'pad')
+    if (!result.ok) logWarn('(WARN, BRIDGE)', `Row list of pad "${active?.name ?? ''}" not sent to ${message.address}: ${result.reason}`)
+  }
+
+  /**
+   * sendValues のアクションの前に、その範囲の行でまだ送っていない初めの値を取り出す(送信待ちに残したままトリガを送ると、
+   * 「送り直す」を外した欄の初めの値よりトリガが先に届く。PR #191 のレビュー)。その表の行の一覧の送信待ちも、アクションが
+   * 一覧を載せるなら除く。取り出したものは送れたら確定し、送れなければ送信待ちに戻す
+   */
+  const takePendingDefaults = (tableId: string, key: string | undefined, bundleRoom: number) => {
+    const taken: { id: string; item: PendingRowChange; result: Extract<PadSetResult, { ok: true }> }[] = []
+    // 取り出す初めの値はまとめて確定するので、保持値の上限の残り枠をここで数える(1 つずつ確かめると、どれも同じ保持数で通って
+    // 上限を超え、保存したファイルが読めなくなる。PR #196 のレビュー)。枠を超えた分は送信待ちに残す
+    let room = MAX_HELD_CELLS - values.heldCellCount()
+    for (const [id, item] of pending) {
+      if (room <= 0) break
+      if (item.kind !== 'cell' || item.widget !== tableId || (key !== undefined && item.key !== key)) continue
+      const result = materializeDefault(item)?.result ?? null
+      if (result === null) continue
+      // bundle の残り枠を超えたら、残りを展開せずに断る(断られたアクションの連打で全部の送信待ちを毎回展開しない。
+      // PR #196 のセキュリティレビュー)
+      if (taken.length >= bundleRoom) return null
+      taken.push({ id, item, result })
+      room -= 1
     }
-    return changed
+    return taken
   }
 
   /** imported はプロジェクトの取り込みの値(今の値・保存した値の代わりに当て、保存し直す)。戻り値は捨てた値の数 */
@@ -226,13 +388,14 @@ export function createPadManager(deps: {
     const dropped = values.adopt(pad, from)
     lastOperatedAt.clear()
     warnedMismatch.clear()
-    const defaulted = previous !== null && announceRowChanges(name, previous, pad, clientId)
+    // 別のパッドへの切り替え・取り込み・起動時の復元では、前の保存の送信待ちを捨てる(名前が同じでも取り込んだ値を送らない)
+    if (previous === null) pending.clear()
     if (dropped > 0) {
       // 部品を消した・アドレスや型を変えた・行を消したパッドでは、もう当たらない値を捨てて保存し直す
       logInfo('(INFO, BRIDGE)', `Dropped ${String(dropped)} held pad value(s) that no longer fit pad "${name}".`)
     }
     // 取り込んだ値は、捨てたものが無くてもファイルの値で保存し直す(前の保存の値を残さない)
-    if (dropped > 0 || imported !== undefined || defaulted) persistValues()
+    if (dropped > 0 || imported !== undefined) persistValues()
     // 取り込みは保持値を外から置き換えるので、UI に送信待ちの古い操作を捨てさせる(同じ内容のパッドでは画面を作り直さないため、
     // 捨てないと間引きの送信・入力欄の blur が取り込み前の値を新しい版で送る)。印は文書に載せる。値の全量に載せると、文書と値の
     // 全量の間に入った送信が新しい版で通る(PR #187 のレビュー)
@@ -242,6 +405,8 @@ export function createPadManager(deps: {
     publishIf(valuesFrame(true, values.entries()))
     if (persist) deps.activeStore.save(name)
     logInfo('(INFO, BRIDGE)', `Pad "${name}" adopted (revision ${String(revision)}).`)
+    // 送れた初めの値は差分として配るので、新しい版の文書と全量を配った後に送る
+    if (previous !== null) announceRowChanges(previous, pad, clientId)
     return dropped
   }
 
@@ -274,7 +439,7 @@ export function createPadManager(deps: {
     // 同期の記録は残る(再起動後に一度だけ余分に送り直す側に倒す。値を欠いたまま残すより安全。打ち切りはこの起動の中ではやり直さない)
     const target = resendTargetKey(to)
     if (reason === 'boot') deps.resend?.syncStarted(target)
-    deps.sync(to, reason, () => active?.version === version ? values.resendMessages() : null, () => deps.resend?.syncFinished(target))
+    deps.sync(to, reason, () => active?.version === version ? [...values.resendMessages(), ...pendingSyncMessages()] : null, () => deps.resend?.syncFinished(target))
     return messages.length
   }
 
@@ -292,6 +457,8 @@ export function createPadManager(deps: {
       deps.publish({ v: 1, type: 'notice', level: 'error', code: 'locked', detail: locked }, clientId)
       return
     }
+    // 送信待ちにその表の行の一覧があれば先に送る(新しい行のマスの値が、行を知らせる一覧を追い越さないように。PR #196 のレビュー)
+    if (frame.type === 'osc.padSetCell') flushPendingKeyList(frame.widget)
     const sent = deps.fire(result.address, result.args, 'ui')
     if (!sent.ok) return reject(clientId, 'pad-set-rejected', sent.reason)
     // 送れた値だけを保持値に入れる
@@ -348,6 +515,10 @@ export function createPadManager(deps: {
       }
     },
     lockRefsOfAddress: address => values.lockRefsOfAddress(address),
+    stop() {
+      stopped = true
+      pending.clear()
+    },
     isLockableRef(ref) {
       if (!('widget' in ref)) return false
       return values.isLockable(ref.widget, 'key' in ref ? ref.key : undefined)
@@ -440,6 +611,8 @@ export function createPadManager(deps: {
             reject(clientId, 'pad-action-rejected', `stale-pad: ${frame.name}@${frame.version}`)
             return true
           }
+          // 送信待ちにその表の行の一覧があれば先に送る(新しい行へのトリガが、行を知らせる一覧を追い越さないように。PR #196 のレビュー)
+          flushPendingKeyList(frame.widget)
           const planned = values.actionMessages(frame.widget, frame.action, frame.key, deps.namespaceAddresses)
           if (!planned.ok) {
             reject(clientId, 'pad-action-rejected', planned.reason)
@@ -454,18 +627,48 @@ export function createPadManager(deps: {
             deps.publish({ v: 1, type: 'notice', level: 'error', code: 'locked', detail: locked }, clientId)
             return true
           }
-          if (planned.bundle && deps.fireBundle !== undefined) {
-            const result = deps.fireBundle(planned.messages, 'pad')
-            if (!result.ok) reject(clientId, 'pad-action-rejected', result.reason)
+          // sendValues は、まだ送っていない初めの値も行の値として先に載せる(行の一覧の後・保持値の前)
+          const actionTable = active?.pad.widgets.find(candidate => candidate.id === frame.widget)
+          const scope = actionTable?.kind === 'table' ? actionTable.actions?.find(candidate => candidate.id === frame.action)?.scope : undefined
+          const bundleRoom = OSC_BATCH.MAX_MESSAGES - planned.messages.length
+          const taken = planned.bundle ? takePendingDefaults(frame.widget, scope === 'row' ? frame.key ?? '' : undefined, bundleRoom) : []
+          if (taken === null) {
+            reject(clientId, 'pad-action-rejected', `too-many-messages: over ${String(OSC_BATCH.MAX_MESSAGES)} with the defaults not sent yet`)
             return true
           }
-          for (const message of planned.messages) {
+          const messages = taken.length === 0 ? planned.messages : [
+            ...planned.messages.slice(0, planned.keyList ? 1 : 0),
+            ...taken.map(({ result }) => ({ address: result.address, args: result.args })),
+            ...planned.messages.slice(planned.keyList ? 1 : 0),
+          ]
+          // 件数の上限は bundle だけのもの(sendValues でない全行のアクションは今までどおり 1 つずつ送る。PR #196 のレビュー)
+          if (taken.length > 0 && messages.length > OSC_BATCH.MAX_MESSAGES) {
+            reject(clientId, 'pad-action-rejected', `too-many-messages: ${String(messages.length)} (limit ${String(OSC_BATCH.MAX_MESSAGES)})`)
+            return true
+          }
+          const settle = () => {
+            const committed: PadValueEntries = { widgets: [], rows: [] }
+            for (const { id, result } of taken) {
+              pending.delete(id)
+              const { changed, entries } = result.commit()
+              if (changed) committed.rows.push(...entries.rows)
+            }
+            publishCommitted(committed)
+          }
+          if (planned.bundle && deps.fireBundle !== undefined) {
+            const result = deps.fireBundle(messages, 'pad')
+            if (!result.ok) reject(clientId, 'pad-action-rejected', result.reason)
+            else settle()
+            return true
+          }
+          for (const message of messages) {
             const result = deps.fire(message.address, message.args, 'pad')
             if (!result.ok) {
               reject(clientId, 'pad-action-rejected', result.reason)
               return true
             }
           }
+          settle()
           return true
         }
         case 'osc.padSync': {
