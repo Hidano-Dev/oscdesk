@@ -522,6 +522,9 @@ const DestinationsAliasFrameSchema = strictObject({
 // 保存済みのパッドから引く(送る中身の正をブリッジに置き、どの端末から押しても保存されたとおりに送るため)。
 // 版を必須にするのは、同じ名前のまま上書き保存された直後に、古い表示から同じ id の別のボタンを撃たせないため
 const PadLoadFrameSchema = strictObject({ v: VersionSchema, type: z.literal('osc.padLoad'), name: SurfaceNameSchema })
+// 保存済みのパッドを消す(HID-568・D-185)。パッドの文書・その保持値のファイルを消し(文書は .backups へ退避する)、全 UI へ osc.padList を配り直す。
+// 採用中のパッドを消したら採用なし(active: null)にする。版で照合しない(消すのは名前で選んだ保存済みの文書で、表示中の版とは関係ない)
+const PadDeleteFrameSchema = strictObject({ v: VersionSchema, type: z.literal('osc.padDelete'), name: SurfaceNameSchema })
 // baseVersion(省略可。HID-489・D-170)は、保存する文書のもとにした採用の版(osc.padDocument の version)。付けたときは、
 // 採用中のパッドの版が違えば保存せずに pad-rejected(stale-pad: …)で断る。同じ版から同時に編集した 2 つの画面の後着の保存が、
 // 先着の変更(行の追加・削除と、削除に伴う保持値)を古い写しで消さないため。null は「採用中のパッドが無い状態からの保存」で、採用中の
@@ -676,6 +679,7 @@ export const UpstreamFrameSchema = z.discriminatedUnion('type', [
   DestinationsResetFrameSchema,
   DestinationsAliasFrameSchema,
   PadLoadFrameSchema,
+  PadDeleteFrameSchema,
   PadSaveFrameSchema,
   PadPressFrameSchema,
   PadDocumentRequestFrameSchema,

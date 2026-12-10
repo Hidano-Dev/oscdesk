@@ -345,6 +345,8 @@ export interface PadValues {
    * キーが正しく(UI で管理する行は一覧にあり)、欄の型と値域で読める値。落とした数を返す
    */
   adopt(pad: PadDocument, from: PersistedPadValues): number
+  /** 採用なしにする(採用中のパッドを消した。HID-568)。保持値も部品の索引も空にし、同期・ロックの単位に古いパッドを残さない */
+  clear(): void
   set(widgetId: string, value: PadValue): PadSetResult
   setCell(widgetId: string, key: string, columnId: string, value: PadValue): PadSetResult
   /**
@@ -451,6 +453,15 @@ export function createPadValues(deps: {
   }
 
   return {
+    clear() {
+      pad = null
+      widgetsById = new Map()
+      owners = new Map()
+      sharing = new Map()
+      held = new Map()
+      cells = new Map()
+      rowKeys = new Map()
+    },
     adopt(next, from) {
       index(next)
       held = new Map()

@@ -225,7 +225,7 @@ mDNS で見つけたか設定(`oscQuery.targets`)で直接指定した OSCQuery 
 
 ### `osc.padList` — 保存済みパッドの一覧
 
-保存済みの名前の一覧(昇順)と、採用中の名前(未採用なら `null`)を送る。
+保存済みの名前の一覧(昇順)と、採用中の名前(未採用なら `null`)を送る。採用のほか、上り `osc.padDelete` でパッドを消したときにも全 UI へ送る。採用中のパッドを消したときは `active` が `null` になり、UI は描いていたパッドを外す(HID-568・D-185)。
 
 ```json
 {"v":1,"type":"osc.padList","names":["take-02","take-03"],"active":"take-03"}
@@ -245,7 +245,7 @@ OSC パッド(`DESIGN.md` D-080・D-167)は、ボタン・値の部品(トグル
 
 - **パッドの形**: `format`(`"oscdesk-pad"`)・`version`(`2`)・`rows` / `columns`(1〜12)・`widgets`(144 個まで。部品ごとの欄は `pad-document.ts`)。アドレスは 256 文字まで・NUL 不可で、`/sys/*`・`/oscdesk/*`・パターン文字・空白・空パート・末尾 `/` は不可。判定の正典は `packages/shared/src/pad-document.ts`(zod)で、判定はブリッジだけが行う(UI は写しを持たない。D-122・D-126)
 - **大きさ**: パッドの JSON(区切りの空白なし、UTF-8)は 8 MiB まで。`osc.padDocument` は全 UI へ配り、UI の受信上限は 16 MiB なので、超えるパッドは保存も採用もしない(`pad-rejected`)。起動時に復元しようとした採用中のパッドが超えていれば、採用せずに警告ログを出す(UI が受け切れないフレームで切断・再接続を繰り返さないように)。この上限はフレームの形式の検査には含めず、保存の正を持つブリッジだけが判定する
-- **名前の規則**: `name`(`osc.padLoad` / `osc.padSave` / `osc.padList` も同じ)は、英数字で始まり英数字・`_`・`-` だけからなる 1〜64 文字で、Windows の予約デバイス名(`CON` `PRN` `AUX` `NUL` `COM1`〜`COM9` `LPT1`〜`LPT9`、大文字小文字を問わない)ではない。ブリッジはこれをそのままファイル名(`<name>.json`)に使うため、パス区切り・ドット・先頭の `.`(`.backups` を含む)は表現できず、保管フォルダの外へは書けない。違反するフレームは `invalid-frame` の `notice` で破棄される
+- **名前の規則**: `name`(`osc.padLoad` / `osc.padSave` / `osc.padDelete` / `osc.padList` も同じ)は、英数字で始まり英数字・`_`・`-` だけからなる 1〜64 文字で、Windows の予約デバイス名(`CON` `PRN` `AUX` `NUL` `COM1`〜`COM9` `LPT1`〜`LPT9`、大文字小文字を問わない)ではない。ブリッジはこれをそのままファイル名(`<name>.json`)に使うため、パス区切り・ドット・先頭の `.`(`.backups` を含む)は表現できず、保管フォルダの外へは書けない。違反するフレームは `invalid-frame` の `notice` で破棄される
 - 保管済みの版 1 のファイルは読み込むときに版 2 で書き直す(直前の内容は `.backups/` に残る)
 
 採用は次の契機で起き、そのたびに**全 UI へ** `osc.padDocument` → `osc.padList` → `osc.padValues`(全量)の順に送る(版 1 の写しの `osc.pad` は撤去した。D-175)。
@@ -393,7 +393,7 @@ OSC パッド(`DESIGN.md` D-080・D-167)は、ボタン・値の部品(トグル
 
 まとめ送り(`osc.batch`)が内部予約アドレス、ロック、サイズ上限、または送信経路の検査に失敗した場合は、`level` が `error`、`code` が `batch-rejected` の `notice` を送る。`detail` には拒否理由を含める(`osc.batch` は印を持たないので `requestId` は付かない)。この場合、まとめの中身は Unity へ一つも送らない。ロック中の部品・行に当たる `osc.message` は `code` が `locked` の `notice` で断る(後述の `lock`)。
 
-パッドの `code` は、保存・読み込みを断った `pad-rejected`、押下を断った `pad-press-rejected`、値の変更を断った `pad-set-rejected`、表のアクションを断った `pad-action-rejected`、同期の結果の `pad-synced`(`level:"info"`)と `pad-sync-rejected` である(どれも要求元だけ。ほかは `level:"error"`)。
+パッドの `code` は、保存・読み込みを断った `pad-rejected`、押下を断った `pad-press-rejected`、値の変更を断った `pad-set-rejected`、表のアクションを断った `pad-action-rejected`、同期の結果の `pad-synced`(`level:"info"`)と `pad-sync-rejected`、削除の結果の `pad-deleted`(`level:"info"`)と `pad-delete-rejected`(HID-568)である(どれも要求元だけ。ほかは `level:"error"`)。
 
 プロジェクトファイル(D-090・D-176)の `code` は、書き出しを断った `project-export-rejected`、取り込みを断った `project-import-rejected`(どちらも要求元だけ。`level:"error"`)、取り込みを終えた `project-imported`(要求元だけ。`level:"info"`)である。`project-imported` の `detail` は、取り込んだパッドの名前・保持値の数と、今のパッドに当たらずに捨てた値の数(あれば)・落としたサーフェス定義(版 1・版 2 のファイルにあれば)を並べたもの(例: `pad "take-03", 3 value(s), surface definition "stage" was not imported`)。
 
@@ -494,15 +494,18 @@ mDNS の問い合わせを出し直し、知っているターゲットすべて
 
 宛先パネルの「探し直す」とパッドのパレットがこれを送る(D-175)。このときブリッジは、OSCQuery を探し直すのに加えて、この PC の NIC を読み直して宛先を決め直し(後から足した NIC・DHCP で変わったアドレスを選べるように。外れた選択は `destinationsSelect` と同じ規則で落とす)、`destinations` と `networkSettings`(`interfaces` の候補)を全 UI へ配り直す。撤去した LAN の走査(`destinationsScan`)の「更新」が受け持っていた読み直しである。
 
-### `osc.padLoad` / `osc.padSave` — OSC パッドの切り替え・保存
+### `osc.padLoad` / `osc.padSave` / `osc.padDelete` — OSC パッドの切り替え・保存・削除
 
 - **`osc.padLoad`**(`name`): 保存済みのパッドを読み込んで採用し、全 UI へ配る。無い・壊れている場合は直前のパッドを維持して `pad-rejected` を返す
 - **`osc.padSave`**(`name`・`pad`・省略可の `baseVersion`): `pad` を検証して保存し、採用して全 UI へ配る。採用中と同じ名前の保存(と読み込み)で UI で管理する行のキーの並びか `keysAddress` が変わった表は、`keysAddress` があれば今の一覧を全宛先へ 1 メッセージ送り(前の採用に無かった表は行が 1 つ以上あるときだけ)、足した行の `default` のある欄を保持値に入れて送る(送信ログは `origin: "pad"`。同期と同じく 32 件ずつ 10 ms おきに 1 本の送信待ちから送る。初めの値は送れたときに保持値へ入れ、`osc.padValues` の差分で配る。別のパッドへの切り替え・取り込みでは送信待ちを捨てる。D-178)。`pad` の中身はフレームの形式検査では見ず(フレームごと捨てると UI に理由が届かないため)、ブリッジが検証して理由を返す。版 1 と版 2 のどちらの文書も受け、版 2 で保管する。保存だけして採用しない指定は無い。`baseVersion` は後述の `osc.padDocumentRequest` / `osc.padDocumentEdit` の節
+
+- **`osc.padDelete`**(`name`。HID-568・D-185): 保存済みのパッドを消す。文書は直前の内容を `<padsDir>/.backups/` へ退避してから消し(上書きと同じく名前ごとに直近 20 件。ブリッジに取り消しの要求は無いが、手で戻せる)、その名前の保持値のファイル(`<valuesDir>/<name>.pad-values.json`。書き込み待ちも捨てる)も消す。採用中のパッドなら(大文字小文字を区別しないファイルシステムで別の綴りの `osc.padLoad` で採用した同じファイルを含む。採用中の名前に大文字小文字まで一致するファイルが別に無く、大文字小文字を除いて同じ名前なら同じファイルとみなす)採用なしにする: 保持値・保存で変わった行の送信待ちを捨て、`.active.json` を消し(再起動後も採用なし。起動時の復元に失敗して採用なしのまま `.active.json` がそのパッドを指していたときも消す)、自動の再送の終わっていない起動の同期の記録(`.pad-resend.json` の `unfinished`)を外す(見た起動 ID は残す)。同期の途中なら次の段で打ち切り、`/sys/sync/end` は送らない。ターゲットへは何も送らない(生成物の後始末は受信側の責務。D-166)。消した後、全 UI へ `osc.padList` を送り、要求元だけへ `notice`(`level: info`、`code: pad-deleted`、`detail: pad "<name>" deleted`)を返す。版では照合しない(消すのは名前で選んだ保存済みの文書で、表示中の版とは関係ない)。別のブラウザで同じパッドを開いていれば `osc.padList` の `active: null` で外れ、編集中の未保存の作業コピーは「別の端末が切り替えた」として残る(保存すれば同じ名前で作り直せる。保持値は戻らない)。無い名前(一覧に大文字小文字まで一致する名前が無い。大文字小文字を区別しないファイルシステムで、採用中のパッドのファイルだけを別の綴りで消さないため)・消せない場合は何も変えずに要求元だけへ `notice`(`level: error`、`code: pad-delete-rejected`、`detail` は `pad "<name>" not found` / `failed to write pad "<name>": …`)を返す
 
 取得の要求は `osc.padDocumentRequest`(後述)だけである。版 1 の写しを返していた `osc.padRequest` と、版 1 の編集命令 `osc.padEdit` は撤去した(D-175。送っても未知の種別として捨てる)。
 
 ```json
 {"v":1,"type":"osc.padLoad","name":"take-02"}
+{"v":1,"type":"osc.padDelete","name":"take-02"}
 {"v":1,"type":"osc.padSave","name":"take-03","baseVersion":"a1b2c3d4e5f6-2","pad":{"format":"oscdesk-pad","version":2,"rows":1,"columns":1,"widgets":[]}}
 ```
 
@@ -649,7 +652,7 @@ mDNS の問い合わせを出し直し、知っているターゲットすべて
 | 下り `osc.message` | `downstream-osc-float`、`downstream-osc-bool-tags`(拒否例: `downstream-invalid-type-tag`) |
 | 下り `link` | `downstream-link` |
 | 下り `heartbeat` | `downstream-heartbeat` |
-| 下り `notice` | `downstream-notice`、`downstream-notice-network-settings-applied`、`downstream-notice-network-settings-applied-request-id`、`downstream-notice-batch-rejected-request-id`(拒否例: `downstream-notice-empty-request-id`) |
+| 下り `notice` | `downstream-notice`、`downstream-notice-pad-deleted`、`downstream-notice-pad-delete-rejected`、`downstream-notice-network-settings-applied`、`downstream-notice-network-settings-applied-request-id`、`downstream-notice-batch-rejected-request-id`(拒否例: `downstream-notice-empty-request-id`) |
 | 下り `osc.sentLog` | `downstream-sent-log`、`downstream-sent-log-backlog-empty`、`downstream-sent-log-pad`(拒否例: `downstream-sent-log-unknown-origin`、`downstream-sent-log-missing-batch`) |
 | 下り `destinations` | `downstream-destinations`、`downstream-destinations-all-devices`、`downstream-destinations-networks`、`downstream-destinations-unsaved`、`downstream-destinations-aliases`、`downstream-destinations-oscquery-services`(拒否例: `downstream-destinations-no-target`、`downstream-destinations-alias-too-long`、`downstream-destinations-missing-alias`) |
 | 下り `osc.queryTargets` | `downstream-osc-query-targets`(拒否例: `downstream-osc-query-targets-bad-kind`・`downstream-osc-query-targets-empty-description`) |
@@ -668,7 +671,7 @@ mDNS の問い合わせを出し直し、知っているターゲットすべて
 | 上り `destinationsSelect` / `destinationsReset` | `upstream-destinations-select`、`upstream-destinations-select-all-devices`、`upstream-destinations-select-networks`、`upstream-destinations-select-endpoints`、`upstream-destinations-reset`(拒否例: `upstream-destinations-select-missing-all-devices`、`upstream-destinations-select-missing-networks`、`upstream-destinations-select-endpoint-bad-port`) |
 | 上り `destinationsAlias` | `upstream-destinations-alias`、`upstream-destinations-alias-clear`、`upstream-destinations-alias-over-limit`(拒否例: `upstream-destinations-alias-missing`、`upstream-destinations-alias-too-long`) |
 | 上り `osc.queryRefresh` | `upstream-osc-query-refresh`(拒否例: `upstream-osc-query-refresh-extra-key`) |
-| 上り `osc.padLoad` / `osc.padSave` / `osc.padPress` | `upstream-pad-load`、`upstream-pad-save`、`upstream-pad-save-base-version`、`upstream-pad-save-base-version-none`、`upstream-pad-press`(拒否例: `upstream-pad-save-path-traversal`、`upstream-pad-save-empty-base-version`、`upstream-pad-press-with-address`、`upstream-pad-press-without-version`) |
+| 上り `osc.padLoad` / `osc.padSave` / `osc.padDelete` / `osc.padPress` | `upstream-pad-load`、`upstream-pad-delete`、`upstream-pad-save`、`upstream-pad-save-base-version`、`upstream-pad-save-base-version-none`、`upstream-pad-press`(拒否例: `upstream-pad-save-path-traversal`、`upstream-pad-delete-path-traversal`、`upstream-pad-delete-with-version`、`upstream-pad-save-empty-base-version`、`upstream-pad-press-with-address`、`upstream-pad-press-without-version`) |
 | 上り `osc.padDocumentRequest` / `osc.padDocumentEdit` | `upstream-pad-document-request`、`upstream-pad-document-edit` |
 | 上り `osc.padSet` / `osc.padSetCell` / `osc.padAction` | `upstream-pad-set`、`upstream-pad-set-composite`、`upstream-pad-set-cell`、`upstream-pad-action`(拒否例: `upstream-pad-set-nul`、`upstream-pad-set-object-value`) |
 | 上り `osc.padSync` / `osc.padResendSet` | `upstream-pad-sync`、`upstream-pad-sync-one-pc`、`upstream-pad-sync-endpoint`、`upstream-pad-resend-set`(拒否例: `upstream-pad-sync-address`、`upstream-pad-resend-set-missing`) |

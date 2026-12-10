@@ -550,6 +550,25 @@ export function createPadEditStore(deps: PadEditStoreDeps) {
       }
       run()
     },
+    /**
+     * 保存済みのパッドを消す(HID-568・D-185)。取り消せないので必ず確かめる。結果は osc.padList(一覧と、開いているパッドなら
+     * active: null)で戻る。開いているパッドを消すと全画面でパッドが外れ、編集中の未保存の変更は「別の端末が切り替えた」扱いで残る
+     */
+    deletePad(name: string) {
+      if (name === '') {
+        notify('warn', '削除するパッドを選んでください')
+        return
+      }
+      const opened = adopted.value?.name === name
+      const message = `パッド ${name} を削除しますか?${opened ? '開いているパッドなので、すべての画面でパッドが外れます。' : ''}保持値も一緒に消え、この画面からは取り消せません。`
+      ask(message, '削除する', () => {
+        if (!link.send({ v: WIRE_PROTOCOL_VERSION, type: 'osc.padDelete', name })) {
+          disconnected('削除できません')
+          return
+        }
+        notify('info', `パッド ${name} の削除を要求しました`)
+      })
+    },
     save() {
       const editing = session.value
       if (editing === null) return

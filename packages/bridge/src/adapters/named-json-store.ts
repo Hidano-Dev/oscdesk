@@ -119,6 +119,21 @@ export function createNamedJsonStore<T>(options: {
       if (!isValidSurfaceName(name)) return { ok: false, error: { kind: 'invalid-name', name } }
       return write(name, value)
     },
+    remove(name) {
+      if (!isValidSurfaceName(name)) return { ok: false, error: { kind: 'invalid-name', name } }
+      const target = filePath(name)
+      if (!fs.existsSync(target)) return { ok: false, error: { kind: 'not-found', name } }
+      try {
+        // 消す前の内容は上書きと同じく .backups へ退避する(誤って消したパッドを手で戻せるように)。退避できなければ消さない
+        fs.mkdirSync(backupDir, { recursive: true })
+        fs.copyFileSync(target, path.join(backupDir, `${name}.${backupStamp(now())}${FILE_EXTENSION}`))
+        pruneBackups(backupDir, name)
+        fs.rmSync(target)
+      } catch (error) {
+        return { ok: false, error: { kind: 'write-failed', name, detail: describe(error) } }
+      }
+      return { ok: true, value: null }
+    },
   }
 
   function write(name: string, value: T): StoreResult<T> {

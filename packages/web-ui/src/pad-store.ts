@@ -335,6 +335,12 @@ export function createPadStore(deps: PadStoreDeps) {
         // 前の版の規則で保存したパッドの、今の規則に合わない部品を外して読み込んだ(D-174)
         notify('warn', `パッドの一部が今の規則に合わないため外して読み込みました。元のファイルはブリッジの .backups にあります(${frame.detail})`)
         break
+      case 'pad-deleted':
+        notify('info', `パッドを削除しました: ${frame.detail}`)
+        break
+      case 'pad-delete-rejected':
+        notify('error', `パッドを削除できませんでした: ${frame.detail}`)
+        break
       case 'pad-press-rejected':
         notify('error', `パッドのボタンを送れませんでした: ${frame.detail}`)
         break

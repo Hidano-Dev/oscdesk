@@ -509,6 +509,56 @@ describe('pad main screen: edit and palette (happy-dom)', () => {
   })
 })
 
+describe('deleting a saved pad (HID-568, happy-dom)', () => {
+  it('asks before deleting the chosen pad, and drops the pad on every screen when the open one is deleted', () => {
+    const { container, panel, sent, receive, notices } = mount()
+    receive(padListFrame(PAD_NAME, [PAD_NAME, 'spare']))
+    act(() => switchOf(container).click())
+    const choose = (name: string) => act(() => {
+      const select = panel('pad').querySelector<HTMLSelectElement>('select[aria-label="保存済み"]')!
+      select.value = name
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const remove = () => act(() => [...panel('pad').querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'パッドを削除')?.click())
+    const dialog = () => container.querySelector<HTMLElement>('[role="alertdialog"]')
+    const answer = (label: string) => act(() => [...dialog()!.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === label)?.click())
+
+    // 選んでいなければ送らない
+    remove()
+    expect(dialog()).toBeNull()
+    expect(notices.history.value.at(-1)?.text).toContain('削除するパッドを選んでください')
+
+    // 取り消せないので確かめる。やめれば送らない
+    choose('spare')
+    remove()
+    expect(dialog()?.textContent).toContain('パッド spare を削除しますか?')
+    expect(dialog()?.textContent).not.toContain('すべての画面でパッドが外れます')
+    answer('やめる')
+    expect(sent('osc.padDelete')).toHaveLength(0)
+    remove()
+    answer('削除する')
+    expect(sent('osc.padDelete')).toEqual([{ v: 1, type: 'osc.padDelete', name: 'spare' }])
+    receive(padListFrame(PAD_NAME, [PAD_NAME]))
+    receive({ v: 1, type: 'notice', level: 'info', code: 'pad-deleted', detail: 'pad "spare" deleted' })
+    expect([...panel('pad').querySelectorAll('select[aria-label="保存済み"] option')].map((option) => option.textContent)).toEqual(['保存済み…', PAD_NAME])
+    expect(notices.history.value.at(-1)?.text).toContain('パッドを削除しました')
+
+    // 開いているパッドは、すべての画面で外れることを添えて確かめる
+    choose(PAD_NAME)
+    remove()
+    expect(dialog()?.textContent).toContain('すべての画面でパッドが外れます')
+    answer('削除する')
+    expect(sent('osc.padDelete').at(-1)).toEqual({ v: 1, type: 'osc.padDelete', name: PAD_NAME })
+    receive(padListFrame(null, []))
+    act(() => switchOf(container).click())
+    expect(panel('pad').querySelector('[data-mark="no-pad"]')).not.toBeNull()
+    expect(panel('pad').querySelector('[data-widget="fire"]')).toBeNull()
+
+    receive({ v: 1, type: 'notice', level: 'error', code: 'pad-delete-rejected', detail: 'pad "gone" not found' })
+    expect(notices.history.value.at(-1)?.text).toContain('パッドを削除できませんでした')
+  })
+})
+
 describe('sync tab (happy-dom)', () => {
   it('toggles the automatic resend and syncs to a chosen PC', () => {
     const { container, panel, sent, receive, notices } = mount()

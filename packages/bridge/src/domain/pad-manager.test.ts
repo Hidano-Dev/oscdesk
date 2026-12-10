@@ -318,7 +318,7 @@ function setupV2(options: { auto?: boolean; locked?: string | null; lockedFor?: 
   const fire = vi.fn<FirePad>(() => ({ ok: true }))
   const sync = vi.fn()
   const saved = new Map<string, PersistedPadValues>()
-  const valuesStore = { load: (name: string) => saved.get(name) ?? null, save: (name: string, values: PersistedPadValues) => saved.set(name, values) }
+  const valuesStore = { load: (name: string) => saved.get(name) ?? null, save: (name: string, values: PersistedPadValues) => saved.set(name, values), delete: (name: string) => { saved.delete(name) } }
   const resend = createPadResendSettings({ publish, logInfo: vi.fn() })
   if (options.auto === true) resend.handleUiFrame({ v: 1, type: 'osc.padResendSet', auto: true }, 'c0')
   const logWarn = vi.fn()
@@ -613,7 +613,7 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
     const fire = vi.fn<FirePad>(() => ({ ok: true }))
     const fireBundle = vi.fn<FirePadBundle>(() => ({ ok: true }))
     const saved = new Map<string, PersistedPadValues>()
-    const valuesStore = { load: (name: string) => saved.get(name) ?? null, save: (name: string, values: PersistedPadValues) => saved.set(name, values) }
+    const valuesStore = { load: (name: string) => saved.get(name) ?? null, save: (name: string, values: PersistedPadValues) => saved.set(name, values), delete: (name: string) => { saved.delete(name) } }
     const store = createNamedJsonStore({ dir, schema: PadDocumentStoredSchema, upgrade: upgradePadDocument, logInfo: vi.fn() })
     const manager = createPadManager({
       store, activeStore: createPadActiveFile({ dir, fs }), publish, fire, fireBundle, valuesStore, logInfo: vi.fn(), logWarn: vi.fn(), epoch: 'run1',
@@ -733,7 +733,7 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
       const sync = vi.fn()
       let lockedKey: string | null = null
       const saved = new Map<string, PersistedPadValues>()
-      const valuesStore = { load: (name: string) => saved.get(name) ?? null, save: (name: string, values: PersistedPadValues) => saved.set(name, values) }
+      const valuesStore = { load: (name: string) => saved.get(name) ?? null, save: (name: string, values: PersistedPadValues) => saved.set(name, values), delete: (name: string) => { saved.delete(name) } }
       const store = createNamedJsonStore({ dir, schema: PadDocumentStoredSchema, upgrade: upgradePadDocument, logInfo: vi.fn() })
       const manager = createPadManager({
         store, activeStore: createPadActiveFile({ dir, fs }), publish, fire, fireBundle, valuesStore, logInfo: vi.fn(), logWarn, epoch: 'run1',
@@ -966,5 +966,128 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
       { address: '/mb/a/on', args: [{ type: 'T' }] },
       { address: '/mb/a/apply', args: [{ type: 'T' }] },
     ], 'pad']])
+  })
+})
+
+describe('deleting a saved pad (HID-568・D-185)', () => {
+  it('deletes a pad that is not adopted, keeps the adopted one and broadcasts the list', () => {
+    const { manager, publish, store, saved } = setupV2()
+    manager.handleUiFrame({ v: 1, type: 'osc.padSave', name: 'spare', pad: V2 }, 'c1')
+    manager.handleUiFrame({ v: 1, type: 'osc.padLoad', name: 'live' }, 'c1')
+    manager.handleUiFrame(set('level', 0.5, 'run1-3'), 'c1')
+    saved.set('spare', { widgets: [{ widget: 'level', address: '/mixer/level', value: 0.25 }], rows: [] })
+    publish.mockClear()
+
+    manager.handleUiFrame({ v: 1, type: 'osc.padDelete', name: 'spare' }, 'c2')
+    expect(store.list()).toEqual(['live'])
+    expect(saved.has('spare')).toBe(false)
+    expect(saved.has('live')).toBe(true)
+    expect(publish.mock.calls).toEqual([
+      [{ v: 1, type: 'osc.padList', names: ['live'], active: 'live' }],
+      [{ v: 1, type: 'notice', level: 'info', code: 'pad-deleted', detail: 'pad "spare" deleted' }, 'c2'],
+    ])
+    // 採用中のパッドはそのまま操作できる
+    manager.handleUiFrame(set('level', 0.75, 'run1-3'), 'c1')
+    expect(noticeOf(publish).filter(notice => !notice.startsWith('pad-deleted'))).toEqual([])
+    // 文書は .backups へ退避してある(手で戻せる)
+    expect(fs.readdirSync(path.join(dir, '.backups')).some(file => file.startsWith('spare.'))).toBe(true)
+  })
+
+  it('un-adopts the adopted pad it deletes, forgets its values and stops its sync', () => {
+    const { manager, create, publish, fire, sync, saved, store } = setupV2()
+    manager.handleUiFrame(set('level', 0.5), 'c1')
+    manager.handleUiFrame({ v: 1, type: 'osc.padSync' }, 'c1')
+    const current = sync.mock.calls[0]?.[2] as () => unknown
+    expect(current()).not.toBeNull()
+    publish.mockClear()
+    fire.mockClear()
+
+    manager.handleUiFrame({ v: 1, type: 'osc.padDelete', name: 'live' }, 'c1')
+    expect(store.list()).toEqual([])
+    expect(saved.has('live')).toBe(false)
+    expect(publish.mock.calls[0]).toEqual([{ v: 1, type: 'osc.padList', names: [], active: null }])
+    // 同期の途中なら次の段で打ち切る(消したパッドの値を送り続けない)
+    expect(current()).toBeNull()
+    // 採用なしなので、古い版の操作・押下・ロックの単位は通らず、書き出すものも無い
+    manager.handleUiFrame(set('level', 0.75), 'c1')
+    manager.handleUiFrame({ v: 1, type: 'osc.padPress', name: 'live', version: 'run1-1', button: 'go' }, 'c1')
+    expect(fire).not.toHaveBeenCalled()
+    expect(manager.isLockableRef({ widget: 'level' })).toBe(false)
+    expect(manager.exportProject()).toBeNull()
+    publish.mockClear()
+    manager.handleUiFrame({ v: 1, type: 'osc.padDocumentRequest' }, 'c3')
+    expect(publish.mock.calls.map(([frame]) => frame.type)).toEqual(['osc.padList', 'osc.padResend'])
+    // 再起動しても消したパッドを復元しに行かない(.active.json を消した)
+    expect(fs.existsSync(path.join(dir, '.active.json'))).toBe(false)
+    publish.mockClear()
+    const restarted = create('run2')
+    restarted.start()
+    expect(publish).not.toHaveBeenCalled()
+  })
+
+  it('does not bring old held values back when a pad with the same name is saved again', () => {
+    const { manager, publish } = setupV2()
+    manager.handleUiFrame(set('level', 0.5), 'c1')
+    manager.handleUiFrame({ v: 1, type: 'osc.padDelete', name: 'live' }, 'c1')
+    publish.mockClear()
+    manager.handleUiFrame({ v: 1, type: 'osc.padSave', name: 'live', pad: V2 }, 'c1')
+    expect(publish.mock.calls.find(([frame]) => frame.type === 'osc.padValues')?.[0]).toMatchObject({ full: true, widgets: [], rows: [] })
+  })
+
+  it('deletes only a listed name with the same case, so a case-insensitive file system cannot drop the adopted pad\'s file', () => {
+    const { manager, publish, store } = setupV2()
+    manager.handleUiFrame({ v: 1, type: 'osc.padDelete', name: 'LIVE' }, 'c2')
+    expect(noticeOf(publish)).toEqual(['pad-delete-rejected: pad "LIVE" not found'])
+    expect(store.list()).toEqual(['live'])
+  })
+
+  it('un-adopts a pad adopted under another case of the deleted file name (case-insensitive file systems, PR #201)', () => {
+    // 大文字小文字を区別しないファイルシステムを模す: 名前を小文字にして保管する
+    const real = createNamedJsonStore({ dir, schema: PadDocumentStoredSchema, upgrade: upgradePadDocument, logInfo: vi.fn() })
+    const store = { ...real, read: (name: string, options?: { repair?: boolean }) => real.read(name.toLowerCase(), options), save: (name: string, input: unknown) => real.save(name.toLowerCase(), input) }
+    const publish = vi.fn<(frame: DownstreamFrame, target?: string) => void>()
+    const saved = new Map<string, PersistedPadValues>()
+    const valuesStore = { load: (name: string) => saved.get(name) ?? null, save: (name: string, values: PersistedPadValues) => saved.set(name, values), delete: (name: string) => { saved.delete(name) } }
+    const manager = createPadManager({ store, activeStore: createPadActiveFile({ dir, fs }), publish, fire: () => ({ ok: true }), valuesStore, logInfo: vi.fn(), logWarn: vi.fn(), epoch: 'run1' })
+    manager.handleUiFrame({ v: 1, type: 'osc.padSave', name: 'live', pad: V2 }, 'c1')
+    manager.handleUiFrame({ v: 1, type: 'osc.padLoad', name: 'LIVE' }, 'c1')
+    manager.handleUiFrame({ v: 1, type: 'osc.padSet', name: 'LIVE', version: 'run1-2', widget: 'level', value: 0.5 } as unknown as UpstreamFrame, 'c1')
+    expect(saved.has('LIVE')).toBe(true)
+    publish.mockClear()
+
+    manager.handleUiFrame({ v: 1, type: 'osc.padDelete', name: 'live' }, 'c1')
+    expect(publish.mock.calls[0]).toEqual([{ v: 1, type: 'osc.padList', names: [], active: null }])
+    expect(saved.has('LIVE')).toBe(false)
+    expect(manager.exportProject()).toBeNull()
+  })
+
+  it('keeps a pad with another case adopted when it has its own file (case-sensitive file systems)', () => {
+    const { manager, publish, store } = setupV2()
+    manager.handleUiFrame({ v: 1, type: 'osc.padSave', name: 'Live', pad: V2 }, 'c1')
+    publish.mockClear()
+    manager.handleUiFrame({ v: 1, type: 'osc.padDelete', name: 'live' }, 'c1')
+    expect(publish.mock.calls[0]).toEqual([{ v: 1, type: 'osc.padList', names: ['Live'], active: 'Live' }])
+    expect(store.list()).toEqual(['Live'])
+  })
+
+  it('clears a selection file that points at the deleted pad even when its restore failed', () => {
+    const { manager, publish, create } = setupV2()
+    manager.handleUiFrame({ v: 1, type: 'osc.padSave', name: 'broken', pad: V2 }, 'c1')
+    // 復元できないファイルにする(採用なしのまま .active.json は broken を指す)
+    fs.writeFileSync(path.join(dir, 'broken.json'), '{ not json')
+    const restarted = create('run2')
+    restarted.start()
+    expect(fs.readFileSync(path.join(dir, '.active.json'), 'utf8')).toContain('broken')
+    publish.mockClear()
+    restarted.handleUiFrame({ v: 1, type: 'osc.padDelete', name: 'broken' }, 'c1')
+    expect(noticeOf(publish)).toEqual(['pad-deleted: pad "broken" deleted'])
+    expect(fs.existsSync(path.join(dir, '.active.json'))).toBe(false)
+  })
+
+  it('tells only the sender when the pad does not exist and changes nothing', () => {
+    const { manager, publish, store } = setupV2()
+    manager.handleUiFrame({ v: 1, type: 'osc.padDelete', name: 'missing' }, 'c2')
+    expect(publish.mock.calls).toEqual([[{ v: 1, type: 'notice', level: 'error', code: 'pad-delete-rejected', detail: 'pad "missing" not found' }, 'c2']])
+    expect(store.list()).toEqual(['live'])
   })
 })

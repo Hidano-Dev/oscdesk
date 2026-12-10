@@ -43,6 +43,19 @@ describe('createNamedJsonStore', () => {
     expect(read.ok && read.value.widgets[0]?.id).toBe('fire')
   })
 
+  it('removes a document after keeping it as a backup, and reports a missing or invalid name (HID-568)', () => {
+    const store = storeAt({ now: () => Date.UTC(2026, 11, 10, 15, 0, 0) })
+    store.save('stage', SAMPLE_PAD)
+    store.save('spare', SAMPLE_PAD)
+    expect(store.remove('stage')).toEqual({ ok: true, value: null })
+    expect(store.list()).toEqual(['spare'])
+    expect(store.read('stage')).toMatchObject({ ok: false, error: { kind: 'not-found' } })
+    expect(fs.readdirSync(path.join(dir, '.backups'))).toContain('stage.20261210T150000000Z.json')
+    expect(store.remove('stage')).toEqual({ ok: false, error: { kind: 'not-found', name: 'stage' } })
+    expect(store.remove('../spare')).toEqual({ ok: false, error: { kind: 'invalid-name', name: '../spare' } })
+    expect(store.list()).toEqual(['spare'])
+  })
+
   it('keeps the previous content as a backup on every overwrite and prunes beyond the per-name limit', () => {
     let clock = Date.UTC(2026, 9, 8, 10, 0, 0)
     const store = storeAt({ now: () => clock })

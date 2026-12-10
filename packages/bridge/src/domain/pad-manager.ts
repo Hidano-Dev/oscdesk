@@ -43,6 +43,8 @@ export interface SyncTarget {
 export interface PadActiveStore {
   load(): string | undefined
   save(name: string): void
+  /** 採用なしにする(採用中のパッドを消した。HID-568)。消せなくても警告だけで続ける */
+  clear(): void
 }
 
 /** パッドごとの保持値の保存先(D-169)。ファイルでの実装は adapters/pad-values-file */
@@ -50,6 +52,8 @@ export interface PadValuesStore {
   /** 無ければ null(警告なし)。壊れていれば警告して null */
   load(name: string): PersistedPadValues | null
   save(name: string, values: PersistedPadValues): void
+  /** そのパッドの保持値を消す(パッドを消した。HID-568)。書き込み待ちも捨てる。無ければ何もしない */
+  delete(name: string): void
 }
 
 export interface PadManager {
@@ -470,6 +474,52 @@ export function createPadManager(deps: {
     }
   }
 
+  /**
+   * 保存済みのパッドを消す(HID-568・D-185)。文書(.backups へ退避)と保持値のファイルを消し、全 UI へ一覧を配り直す。
+   * 採用中のパッドなら採用なしにする: 保持値・送信待ち・終わっていない起動の同期の記録を捨て、.active.json を消す。
+   * 同期の途中なら、同期は版の照合で次の段から打ち切られる(消したパッドの値を送り続けない)。UI は一覧の active: null で画面を外す
+   */
+  const removePad = (name: string, clientId: ClientId) => {
+    // 一覧にある名前(大文字小文字まで一致)だけを消す。Windows・macOS のファイルシステムは大文字小文字を区別しないので、
+    // `LIVE` で採用中の `live` のファイルを消しながら、名前の比較では採用中と見なさずに採用を残すことがある(PR レビュー)
+    if (!deps.store.list().includes(name)) {
+      reject(clientId, 'pad-delete-rejected', formatStoreError({ kind: 'not-found', name }, 'pad'))
+      return
+    }
+    const listed = deps.store.list()
+    // 採用中の名前が消すファイルを指しているか。大文字小文字を区別しないファイルシステムでは `LIVE` で読み込んだ `live.json` が
+    // `LIVE` のまま採用されている(PR #201 のレビュー)。採用中の名前に大文字小文字まで一致するファイルが別に無く、大文字小文字を
+    // 除いて同じ名前なら同じファイルとみなす(区別するファイルシステムで `Live` と `live` が両方あれば、別のパッドとして扱う)
+    const wasActive = active !== null && (active.name === name
+      || (!listed.includes(active.name) && active.name.toLowerCase() === name.toLowerCase()))
+    const activeName = active?.name
+    const removed = deps.store.remove(name)
+    if (!removed.ok) {
+      reject(clientId, 'pad-delete-rejected', formatStoreError(removed.error, 'pad'))
+      return
+    }
+    deps.valuesStore?.delete(name)
+    // 採用中の名前で書いた保持値のファイルも消す(区別しないファイルシステムでは同じファイル)
+    if (wasActive && activeName !== undefined && activeName !== name) deps.valuesStore?.delete(activeName)
+    if (wasActive) {
+      active = null
+      values.clear()
+      pending.clear()
+      lastOperatedAt.clear()
+      warnedMismatch.clear()
+      rowKeyIndex = null
+      deps.activeStore.clear()
+      deps.resend?.forgetUnfinished()
+    } else if (active === null && deps.activeStore.load() === name) {
+      // 起動時の復元に失敗して採用なしのまま、.active.json がそのパッドを指していた。残すと、同じ名前で後から作ったパッドを
+      // 選ばれていないのに再起動で採用する
+      deps.activeStore.clear()
+    }
+    logInfo('(INFO, BRIDGE)', `Pad "${name}" deleted${wasActive ? ' (it was adopted, so no pad is adopted now)' : ''}.`)
+    deps.publish(listFrame())
+    deps.publish({ v: 1, type: 'notice', level: 'info', code: 'pad-deleted', detail: `pad "${name}" deleted` }, clientId)
+  }
+
   return {
     exportProject: () => active === null ? null : { name: active.name, pad: active.pad, values: values.snapshotEntries() },
     importProject(name, pad, imported) {
@@ -544,6 +594,10 @@ export function createPadManager(deps: {
           if (loaded.repairs !== undefined && loaded.repairs.length > 0) {
             deps.publish({ v: 1, type: 'notice', level: 'warn', code: 'pad-repaired', detail: `pad "${frame.name}": ${loaded.repairs.join('; ')}` }, clientId)
           }
+          return true
+        }
+        case 'osc.padDelete': {
+          removePad(frame.name, clientId)
           return true
         }
         case 'osc.padSave': {

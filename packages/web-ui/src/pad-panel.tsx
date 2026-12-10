@@ -85,6 +85,7 @@ function Toolbar({ pad, edit }: { pad: PadStore; edit: PadEditStore }) {
           {pad.names.value.map((name) => <option key={name} value={name}>{name}</option>)}
         </select>
         <button type="button" disabled={!connected} onClick={() => edit.load(load.current?.value ?? '')}>切り替え</button>
+        <button type="button" class="danger" disabled={!connected} onClick={() => edit.deletePad(load.current?.value ?? '')}>パッドを削除</button>
       </span>
       <span class="pad-field">
         <input type="text" aria-label="保存名" placeholder="保存名" value={edit.saveName.value} onInput={(event) => edit.setSaveName(event.currentTarget.value)} />
