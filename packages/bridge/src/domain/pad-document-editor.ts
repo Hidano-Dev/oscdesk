@@ -5,6 +5,7 @@ import {
   PAD_RELATIVE_ADDRESS_PATTERN,
   PAD_ROW_KEY_PATTERN,
   PadDocumentStoredSchema,
+  padColumnDefaultProblem,
   padWidgetFromNode,
   widgetCells,
   type PadArg,
@@ -71,7 +72,26 @@ export function applyPadDocumentEdit(draft: unknown, edit: PadDocumentEdit): Pad
     if (error instanceof PadEditError) return { ok: false, detail: error.message }
     throw error
   }
-  return validate(candidate)
+  // 設定の貼り付けは欄の初めの値ごと持ち込むので、合わなければ外さずに断る(PR #191 のレビュー)
+  return validate(edit.op === 'pasteSettings' ? candidate : withoutStaleDefaults(base.data, candidate))
+}
+
+/**
+ * 欄の型・値域・候補を変えて合わなくなった初めの値(HID-557)を外す。外さないと、型を i から f に変える・範囲を狭めるだけの
+ * 編集が「パッドとして不正」で断られ、初めの値を消す手段の無い画面では編集が進まない。外すのは編集の前から同じ表・同じ欄に
+ * 同じ値であったものだけ(設定の貼り付けは対象にしない。持ち込んだ合わない初めの値は、黙って消さずに検証で断る)
+ */
+function withoutStaleDefaults(before: PadDocument, pad: PadDocument): PadDocument {
+  for (const widget of pad.widgets) {
+    if (widget.kind !== 'table') continue
+    const previous = before.widgets.find(candidate => candidate.id === widget.id)
+    for (const column of widget.columns) {
+      if (column.default === undefined || padColumnDefaultProblem(column) === null) continue
+      const earlier = previous?.kind === 'table' ? previous.columns.find(candidate => candidate.id === column.id) : undefined
+      if (earlier !== undefined && earlier.default === column.default) delete column.default
+    }
+  }
+  return pad
 }
 
 function applyEdit(pad: PadDocument, edit: PadDocumentEdit): PadDocument {

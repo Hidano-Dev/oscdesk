@@ -280,3 +280,31 @@ describe('applyPadDocumentEdit: 作業コピー', () => {
     expect(refusal(newPad(), { op: 'removeWidget', widget: 'nope' })).toBe('部品 nope がありません')
   })
 })
+
+describe('column defaults while editing (HID-557)', () => {
+  const withDefault: PadDocument = {
+    format: 'oscdesk-pad', version: 2, rows: 1, columns: 1,
+    widgets: [{
+      id: 'mb', kind: 'table', row: 0, column: 0, label: '', address: '/mb', rows: { source: 'ui', keys: [] },
+      columns: [{ id: 'port', kind: 'number', label: '', address: 'port', type: 'i', min: 1, max: 65535, default: 7000, resend: true }],
+    }],
+  }
+  const column = (pad: PadDocument) => (pad.widgets[0] as Extract<PadWidget, { kind: 'table' }>).columns[0]!
+
+  it('refuses a pasted column default that does not fit instead of dropping it silently', () => {
+    const pasted = { ...withDefault.widgets[0]!, columns: [{ ...column(withDefault), id: 'p2', address: 'p2', default: 0 }] } as unknown as Record<string, unknown>
+    expect(refusal(withDefault, { op: 'pasteSettings', widget: 'mb', settings: pasted })).toContain('default is out of range')
+  })
+
+  it('refuses pasted settings whose default no longer fits, even when the default value is unchanged', () => {
+    const pasted = { ...withDefault.widgets[0]!, columns: [{ ...column(withDefault), max: 10 }] } as unknown as Record<string, unknown>
+    expect(refusal(withDefault, { op: 'pasteSettings', widget: 'mb', settings: pasted })).toContain('default is out of range')
+  })
+
+  it('keeps a default that still fits and drops one an edit made stale, instead of refusing the edit', () => {
+    expect(column(edit(withDefault, { op: 'setRange', widget: 'mb', part: { column: 'port' }, min: '1', max: '9000' })).default).toBe(7000)
+    const narrowed = edit(withDefault, { op: 'setRange', widget: 'mb', part: { column: 'port' }, min: '1', max: '10' })
+    expect(column(narrowed)).toMatchObject({ max: 10 })
+    expect(column(narrowed)).not.toHaveProperty('default')
+  })
+})

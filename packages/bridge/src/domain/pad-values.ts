@@ -4,6 +4,7 @@ import {
   PROJECT_FILE,
   hasLoneSurrogate,
   isHoldingWidget,
+  OSC_BATCH,
   padTargetRowKeys,
   padTargetRows,
   type OscArg,
@@ -73,6 +74,41 @@ export function cellAddress(table: Pick<PadTableWidget, 'address'>, key: string,
 
 export function isRowKey(key: string): boolean {
   return PAD_ROW_KEY_PATTERN.test(key)
+}
+
+/** UI で管理する行の一覧を keysAddress へ送るメッセージ(行のキーを s で並べる。D-169)。一覧を送らない表は null */
+export function keyListMessage(table: PadTableWidget): { address: string; args: OscArg[] } | null {
+  if (table.rows.source !== 'ui' || table.rows.keysAddress === undefined) return null
+  return { address: table.rows.keysAddress, args: table.rows.keys.map(row => ({ type: 's' as const, value: row.key })) }
+}
+
+/**
+ * 同じパッドを採用し直したときの、UI で管理する行の変化(HID-557)。keyLists は行の一覧(追加・削除・並べ替え、keysAddress の
+ * 変更)が変わった表の、keysAddress へ送る一覧。added は足した行(前の採用に無かった表の行を含む)。
+ * 前の採用に無かった表は、行が 1 つも無ければ一覧を送らない(空の一覧でターゲットの行を消さない)
+ */
+export function uiRowChanges(previous: PadDocument, next: PadDocument): { keyLists: { address: string; args: OscArg[] }[]; added: { widget: string; key: string }[] } {
+  const keyLists: { address: string; args: OscArg[] }[] = []
+  const added: { widget: string; key: string }[] = []
+  for (const table of next.widgets) {
+    if (table.kind !== 'table' || table.rows.source !== 'ui') continue
+    const before = previous.widgets.find(widget => widget.id === table.id)
+    // 行の根のアドレスを変えた表は、保持値がアドレスごと落ちるので(adopt)、新しい表として行の一覧と初めの値を送り直す
+    const beforeRows = before?.kind === 'table' && before.rows.source === 'ui' && before.address === table.address ? before.rows : null
+    const keys = table.rows.keys.map(row => row.key)
+    const message = keyListMessage(table)
+    if (message !== null) {
+      const changed = beforeRows === null
+        ? keys.length > 0
+        : beforeRows.keysAddress !== table.rows.keysAddress || beforeRows.keys.map(row => row.key).join('/') !== keys.join('/')
+      if (changed) keyLists.push(message)
+    }
+    const known = new Set(beforeRows?.keys.map(row => row.key) ?? [])
+    for (const key of keys) {
+      if (!known.has(key)) added.push({ widget: table.id, key })
+    }
+  }
+  return { keyLists, added }
 }
 
 /**
@@ -281,9 +317,15 @@ export interface PadValues {
   setCell(widgetId: string, key: string, columnId: string, value: PadValue): PadSetResult
   /**
    * 表のアクションの送るもの(row は key の行、all は全行)。ターゲットが持つ行の全行は、保持値にある行と、namespace(OSCQuery の
-   * 名前空間のアドレス。全行のアクションのときだけ読む)から拾った行(SPA が表に出す行と同じ規則。HID-500)
+   * 名前空間のアドレス。全行のアクションのときだけ読む)から拾った行(SPA が表に出す行と同じ規則。HID-500)。
+   * sendValues のアクションは、決まった値の前に行の一覧(UI で管理する行で keysAddress があれば)とその範囲の行の「送り直す」欄の
+   * 保持値を置き、bundle を true にする(1 データグラムで送る。HID-557)。keyList は先頭が行の一覧か(行のロックに引かない)
    */
-  actionMessages(widgetId: string, actionId: string, key: string | undefined, namespace?: () => Iterable<string>): { ok: true; messages: { address: string; args: OscArg[] }[] } | { ok: false; reason: string }
+  actionMessages(widgetId: string, actionId: string, key: string | undefined, namespace?: () => Iterable<string>): { ok: true; messages: { address: string; args: OscArg[] }[]; bundle: boolean; keyList: boolean } | { ok: false; reason: string }
+  /** そのマスに保持値があるか(足した行の初めの値で、引き継いだ値を上書きしないため。HID-557) */
+  hasCell(widgetId: string, key: string, columnId: string): boolean
+  /** そのマスの今の保持値を送るメッセージ。保持値が無い・その欄が今のパッドに無ければ null(保存の初めの値を間引いて送るため。HID-557) */
+  cellMessage(widgetId: string, key: string, columnId: string): { address: string; args: OscArg[] } | null
   /** 自動の再送と手動の同期で送るもの(「送り直す」の部品だけ。UI で管理する行の一覧を先に置く) */
   resendMessages(): { address: string; args: OscArg[] }[]
   /** 受けたエコーを部品の語彙に直し、保持値のある単位ごとに食い違うかを添える。当たる部品が無ければ空 */
@@ -457,7 +499,26 @@ export function createPadValues(): PadValues {
           ? table.rows.keys.map(row => row.key)
           : padTargetRows(rowKeys.get(widgetId) ?? [], namespace === undefined ? [] : padTargetRowKeys(table.address, namespace()))
       }
-      return { ok: true, messages: keys.map(row => ({ address: cellAddress(table, row, action.address), args: args.args.map(arg => ({ ...arg })) })) }
+      const fixed = keys.map(row => ({ address: cellAddress(table, row, action.address), args: args.args.map(arg => ({ ...arg })) }))
+      if (action.sendValues !== true) return { ok: true, messages: fixed, bundle: false, keyList: false }
+      // 値 → 決まった値の順(受け側が値を受けてからトリガを処理する。旧アクションの steps と同じ)。行の中は欄の並び
+      const messages: { address: string; args: OscArg[] }[] = []
+      const list = keyListMessage(table)
+      if (list !== null) messages.push(list)
+      for (const row of keys) {
+        for (const column of table.columns) {
+          if (!column.resend) continue
+          const cell = cells.get(cellId(table.id, row, column.id))
+          if (cell === undefined) continue
+          const converted = columnArgs(column, cell.value)
+          if (converted.ok) messages.push({ address: cell.address, args: converted.args })
+        }
+      }
+      const all = [...messages, ...fixed]
+      // まとめ送りの件数の上限(512 件。D-050)を超える並びは断る。1 つずつに切り替えて送ると、1 回の押下で 1 万件を超える
+      // メッセージを同期的に撒き、受け側のソケットのバッファがあふれて値が落ちる(同期が間をおいて送るのと同じ理由。PR #191 のレビュー)
+      if (all.length > OSC_BATCH.MAX_MESSAGES) return { ok: false, reason: `too-many-messages: ${String(all.length)} (limit ${String(OSC_BATCH.MAX_MESSAGES)})` }
+      return { ok: true, messages: all, bundle: true, keyList: list !== null }
     },
 
     resendMessages() {
@@ -465,9 +526,8 @@ export function createPadValues(): PadValues {
       const messages: { address: string; args: OscArg[] }[] = []
       // UI で管理する行の一覧は行の並びと削除をターゲットへ伝えるので、行の値より先に送る(D-075 と同じ)
       for (const widget of pad.widgets) {
-        if (widget.kind === 'table' && widget.rows.source === 'ui' && widget.rows.keysAddress !== undefined) {
-          messages.push({ address: widget.rows.keysAddress, args: widget.rows.keys.map(row => ({ type: 's' as const, value: row.key })) })
-        }
+        const list = widget.kind === 'table' ? keyListMessage(widget) : null
+        if (list !== null) messages.push(list)
       }
       for (const widget of pad.widgets) {
         if (!isHoldingWidget(widget) || widget.kind === 'table') continue
@@ -534,6 +594,16 @@ export function createPadValues(): PadValues {
 
     snapshot() {
       return { widgets: [...held.values()].map(entry => ({ ...entry })), rows: [...cells.values()].map(cell => ({ ...cell })) }
+    },
+
+    hasCell: (widgetId, key, columnId) => cells.has(cellId(widgetId, key, columnId)),
+
+    cellMessage(widgetId, key, columnId) {
+      const cell = cells.get(cellId(widgetId, key, columnId))
+      const column = tableOf(widgetId)?.columns.find(candidate => candidate.id === columnId)
+      if (cell === undefined || column === undefined) return null
+      const converted = columnArgs(column, cell.value)
+      return converted.ok ? { address: cell.address, args: converted.args } : null
     },
 
     isLockable(widgetId, key) {

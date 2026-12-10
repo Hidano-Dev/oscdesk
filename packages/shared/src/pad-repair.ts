@@ -1,4 +1,4 @@
-import { collectPadDocumentIssues, PadDocumentStoredSchema, PadDocumentStructureSchema, type PadDocument, type PadIssue, type PadWidget } from './pad-document'
+import { collectPadDocumentIssues, PAD_DOCUMENT, PadDocumentStoredSchema, PadDocumentStructureSchema, type PadDocument, type PadIssue, type PadWidget } from './pad-document'
 import { upgradePadDocument } from './pad-migration'
 
 // 保存済みのパッドの直し(D-174)。パッドの検証に規則を足すと、前の版で保存したパッドが新しい規則に合わなくなる
@@ -18,6 +18,18 @@ const withoutKeysAddress = (pad: PadDocument, index: number): PadDocument | null
   const rows = { ...widget.rows }
   delete rows.keysAddress
   return { ...pad, widgets: pad.widgets.map((candidate, at) => (at === index ? { ...widget, rows } : candidate)) }
+}
+
+// 表の欄の初めの値(HID-557)が欄に合わなければ、表ごと外さずに初めの値だけを外す(行と欄の保持値を残す)
+const withoutColumnDefault = (pad: PadDocument, index: number, columnIndex: unknown): PadDocument | null => {
+  const widget = pad.widgets[index]
+  if (widget?.kind !== 'table' || typeof columnIndex !== 'number' || widget.columns[columnIndex]?.default === undefined) return null
+  const columns = widget.columns.map((column, at) => {
+    if (at !== columnIndex) return column
+    const { default: _default, ...rest } = column
+    return rest as typeof column
+  })
+  return { ...pad, widgets: pad.widgets.map((candidate, at) => (at === index ? { ...widget, columns } : candidate)) }
 }
 
 const withoutWidget = (pad: PadDocument, index: number): PadDocument => ({ ...pad, widgets: pad.widgets.filter((_, at) => at !== index) })
@@ -40,6 +52,10 @@ function fixOne(pad: PadDocument, issue: PadIssue): { pad: PadDocument; repair: 
       return { pad: trimmed, repair: `removed keysAddress of table "${widget.id}" (${issue.message})` }
     }
   }
+  if (rest[0] === 'columns' && rest[2] === 'default') {
+    const trimmed = withoutColumnDefault(pad, index, rest[1])
+    if (trimmed !== null) return { pad: trimmed, repair: `removed default of column ${String(rest[1])} of table "${widget.id}" (${issue.message})` }
+  }
   return { pad: withoutWidget(pad, index), repair: `removed widget "${widget.id}" (${issue.message})` }
 }
 
@@ -56,8 +72,8 @@ export function repairPadDocument(value: unknown): PadRepair | null {
   let pad = structure.data
   if (PadDocumentStoredSchema.safeParse(pad).success) return null
   const repairs: string[] = []
-  // 1 手で部品を 1 つ外すか表の keysAddress を 1 つ外す(どちらも戻らない)ので、部品の数の 2 倍の手で必ず止まる
-  for (let step = 0; step < structure.data.widgets.length * 2; step += 1) {
+  // 1 手で部品を 1 つ外すか、表の keysAddress・欄の初めの値を 1 つ外す(どれも戻らない)ので、部品の数 × (欄の上限 + 2) の手で必ず止まる
+  for (let step = 0; step < structure.data.widgets.length * (PAD_DOCUMENT.MAX_TABLE_COLUMNS + 2); step += 1) {
     const issues = collectPadDocumentIssues(pad)
     const issue = issues[0]
     if (issue === undefined) break

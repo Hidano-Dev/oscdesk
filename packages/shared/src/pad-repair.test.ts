@@ -63,3 +63,16 @@ describe('repairPadDocument (D-174)', () => {
     expect(repairPadDocument(doc(buttons, 12, 12))).toBeNull()
   })
 })
+
+describe('repair of column defaults (HID-557)', () => {
+  it('drops only the default of a column it no longer fits, keeping the table', () => {
+    const table = {
+      ...uiTable('members', '/member', 0),
+      columns: [{ id: 'slot', kind: 'number', label: '', address: 'slot', type: 'i', min: 1, max: 4, default: 9 }],
+    }
+    const repaired = repairPadDocument({ format: 'oscdesk-pad', version: 2, rows: 1, columns: 1, widgets: [table] })
+    expect(repaired?.repairs).toEqual(['removed default of column 0 of table "members" (default is out of range)'])
+    expect(repaired?.pad.widgets).toMatchObject([{ id: 'members', columns: [{ id: 'slot', max: 4 }] }])
+    expect((repaired?.pad.widgets[0] as { columns: Record<string, unknown>[] }).columns[0]).not.toHaveProperty('default')
+  })
+})
