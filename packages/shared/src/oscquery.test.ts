@@ -259,11 +259,14 @@ describe('buildPalette', () => {
       ...Array.from({ length: 2_000 }, () => method('/extra', 'f')),
       method('/extra', 'i'),
       method('/extra2', 'T'),
+      // 上限で載せなかったアドレスでも、部品にできないノードは未対応の一覧に載る(HID-567 の独立した重複除き)
+      method('/extra', 'h'),
       method('/extra', 'f'),
+      method('/extra', 'ii'),
     ]
     const palette = buildPalette(methods)
     expect(palette.items).toHaveLength(OSCQUERY.MAX_PALETTE_ITEMS)
-    expect(palette.unsupported).toEqual([])
+    expect(palette.unsupported).toEqual([{ address: '/extra', type: 'h', reason: 'unsupported-type' }])
     expect(palette.dropped).toBe(2)
   })
 

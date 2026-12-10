@@ -296,8 +296,8 @@ export function buildPalette(methods: readonly OscQueryMethod[], containers: rea
   const droppedItemAddresses = new Set<string>()
   for (const method of methods) {
     if (method.access !== 2 && method.access !== 3) continue
-    // 両方の席が埋まったアドレスはもう何も変えない
-    if (itemAddresses.has(method.address) && unsupportedAddresses.has(method.address)) continue
+    // 両方の席が埋まったアドレスはもう何も変えない(上限で載せなかったアドレスも項目の席は決着済み。TYPE を変えて重ねられても判定しない)
+    if ((itemAddresses.has(method.address) || droppedItemAddresses.has(method.address)) && unsupportedAddresses.has(method.address)) continue
     const key = `${method.address}\0${method.type ?? ''}`
     if (supportedKeys.has(key)) continue
     // 切り詰めるのは未対応の一覧に出す文字列だけ。部品にする TYPE は切り詰めない(切ると受け手が受ける引数の並びと
