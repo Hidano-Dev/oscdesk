@@ -919,10 +919,10 @@
   - 宛先パネルの端末の補足で、ブリッジの PC を「サーバー PC」と書く(プロトコルの `isSelf` と文書・コメントの「この PC」はそのまま)
 - **理由**: 混在をオフで見せれば、見た目から切り替えた先の状態が一意に決まる(「現在の状態からスイッチしたら全行がその状態になる」)。混在の情報は注記で残す。再送は日常の操作ではないので、本体の上でなくタブに置けば場所を取らずに 1 台ずつ広く並べられる
 
-### D-095: `OscReceiver` は uOSC を使わず、OSC 1.0 のコーデックと UDP のトランスポートを自前で持つ(D-015 を覆す)
+### D-095: `OscReceiver` は uOSC を使わず、OSC 1.0 のコーデックと UDP のトランスポートを自前で持つ(D-015 を覆す) (一部 → D-183)
 
 - **背景**: `OscSurface/Assets/OscReceiver/` で外部ライブラリに依存していたのは `OscReceiver.cs` の uOSC(`com.hecomi.uosc` 2.2.0、D-015)だけだった。受け口を UPM パッケージにする(HID-354)と利用側に uOSC のスコープドレジストリを要求することになり、ライブラリ越しではソケットの設定(フォーク a8-oscdesk のホストで見えた「再受信時の不具合」の回避など)にも手が届かない(HID-353)
-- **判断(コーデック)**: `Core/OscCodec` に、受け口が使う範囲だけの OSC 1.0 を純粋 C# で書く。読むのは `i` / `f` / `s` / `b` と `T` / `F`(bool。uOSC と同じく受けるので `OscValueConvert.TryBool` の bool も生きる)、bundle は入れ子も展開して中のメッセージを順に返す(timetag は読み捨て、深さは 16 まで)。大きさの決まった未対応の型(`h` `d` `t` `c` `r` `m` `N` `I` `S`)は読み飛ばして引数に含めない。大きさの分からない型(配列 `[` `]`・未知のタグ)、詰め物・大きさの食い違い、NUL の無い文字列、4 の倍数でないデータグラムは、bundle ごと丸ごと捨てて `parseErrors` に数える(uOSC は未知のタグで `null` を残し、後続の位置がずれたまま読んでいた)。書くのは `i` / `f` / `s` / `b` で、bool は `i` の 0/1(UNITY_PROTOCOL §2)
+- **判断(コーデック)**: `Core/OscCodec` に、受け口が使う範囲だけの OSC 1.0 を純粋 C# で書く。読むのは `i` / `f` / `s` / `b` と `T` / `F`(bool。uOSC と同じく受けるので `OscValueConvert.TryBool` の bool も生きる)、bundle は入れ子も展開して中のメッセージを順に返す(timetag は読み捨て、深さは 16 まで)。大きさの決まった未対応の型(`h` `d` `t` `c` `r` `m` `N` `I` `S`)は読み飛ばして引数に含めない。大きさの分からない型(配列 `[` `]`・未知のタグ)、詰め物・大きさの食い違い、NUL の無い文字列、4 の倍数でないデータグラムは、bundle ごと丸ごと捨てて `parseErrors` に数える(uOSC は未知のタグで `null` を残し、後続の位置がずれたまま読んでいた)。書くのは `i` / `f` / `s` / `b` で、bool は `i` の 0/1(UNITY_PROTOCOL §2。bool は D-183 で `T` / `F` に変えた)
 - **判断(トランスポート)**: `Core/OscUdpTransport` は IPv4 の `Socket` 1 本を `0.0.0.0:Listen Port` に bind し、受信と送信を兼ねる。専用スレッドが `Poll`(200 ms)と同期の `ReceiveFrom` で受け、複製したバイト列を `ConcurrentQueue` に積む(4096 個で頭打ち)。`OscReceiver.Update` が取り出してデコード・エコー・振り分けをメインスレッドで行うので、利用者のイベントの呼ばれ方(フレーム同期、先にエコー)は変わらない。停止は `Socket.Close` で解き、受信スレッドを 1 秒まで待つ
 - **判断(`SIO_UDP_CONNRESET`)**: 受信と送信が同じソケットなので、Windows ではブリッジが止まっている間の pong に ICMP Port Unreachable が返り、次の `ReceiveFrom` が WSAECONNRESET(10054)で失敗する。生成時に `IOControl(SIO_UDP_CONNRESET, false)` で通知を切り、切れない環境(Windows 以外、未対応の実行環境)のために受信ループでも ConnectionReset を読み流す。どちらの層も EditMode テストで、ループバックの閉じたポートへ送った後に受け続けることを確かめる
 - **判断(設定と API)**: 待ち受けと返信先は uOSC のコンポーネントから `OscReceiver` 自身の `listenPort`(既定 7090)/ `replyHost`(既定 `127.0.0.1`。ホスト名は有効化のときに IPv4 へ引く)/ `replyPort`(既定 7091)へ移し、`[RequireComponent]` を外す。既存の公開 API(インスペクタの項目・`SendStrings`・`HasReceived` / `LastReceivedRealtime` / `SecondsSinceLastReceive`・UnityEvent の振り分け・エコーを先に返す順序)は変えず、`ListenPort` / `ReplyHost` / `ReplyPort`(有効な間に変えると開き直す)と `IsListening` を足す。`SendStrings` は待ち受けていない間も false を返す。移行は、インスペクタの「uOSC の設定を取り込んでコンポーネントを外す」(uOSC の型を参照せず、型名と SerializedObject で読む)と UNITY_PROTOCOL の互換性ノートの手順で行う。`OscSurface` の manifest から `com.hecomi.uosc` とスコープドレジストリ `com.hecomi` を外す
@@ -1913,3 +1913,15 @@
 - **退けた案**: (a) 窓を残す — 今のブリッジが送らない契機を前提にした API が、公開する最初の版に入る。(b) 窓を同期の合図で開閉する形に作り直す — `onSyncBegan` / `onSyncEnded` と `OscSyncSession` で足り、薄い包みにしかならない
 - **覆したもの**: D-097(全体)
 - **テスト**: oscdesk-unity の EditMode テスト(`OscResendWindowTests` を消す。同期の合図は `OscSyncTrackerTests` が固定している)。この文書は `corepack pnpm test:guards`
+
+## 2026-12-10 受け口のコーデックの T / F
+
+### D-183: 受け口のコーデックは C# の `bool` を `T` / `F` で書き、`T` / `F` の見本を `messages` に足す(HID-494)
+
+- **背景**: D-095 で、受け口の `OscCodec` は `T` / `F` を bool として読むが、書くときは bool を `i` の 0/1 にした(uOSC が bool を送れなかった制約を引き継いだ)。HID-492 でブリッジは `T` / `F` を送れるようになったが、言語間の見本 `protocol/osc-binary-samples.json` の `messages` は受け口もエンコードして確かめるので、`T` / `F` の見本は `receiverDecode` にしか置けず、TS のテストが同じバイト列を作ることを別に確かめていた
+- **判断**: `OscCodec.EncodeMessage` は C# の `bool` を `T`(true)/ `F`(false)の型タグで書き、引数のバイトを持たない。`messages` に `T` / `F` の見本(`T toggle (no argument bytes)`・`T and F between other arguments`)を足す。見本の `T` / `F` の引数は `{ "type": "T" }` の形で `value` を持たない。TS の `osc-codec` と受け口の `OscCodec` の両方が、この見本でエンコードとデコードを確かめる。エコーは D-172 のまま変えない(`NormalizeForEcho` が bool を 0/1 の `int` に直してから書く)
+- **理由**: OSC 1.0 で真偽を表す型タグは `T` / `F` で、受け口が自前のコーデックを持つ今は書けない理由が無い。見本を送る側と読む側の両方で縛れる。エコーの型を変えると、`i` の 0/1 を読む受け手の読み方(D-172)とフォークの受け手の挙動が変わるので、ここでは変えない
+- **退けた案**: (a) エコーも `T` / `F` で返す — D-172 で退けた案 (b) と同じ。ブリッジは 0/1 も読むので、変える利点が無い。(b) コーデックは `i` の 0/1 のまま、見本だけ `receiverDecode` に置く — 受け口が書くバイト列を見本で縛れない
+- **影響**: 受け口の中で bool を書く経路はエコーだけで、エコーは書く前に `int` に直すので、ブリッジへ届くバイト列は変わらない。フォーク側が `OscCodec.EncodeMessage` に bool を渡していれば、型タグが `i` から `T` / `F` に変わる
+- **覆したもの**: D-095 の「書くのは `i` / `f` / `s` / `b` で、bool は `i` の 0/1」
+- **テスト**: `packages/osc-codec/src/osc-binary-samples.test.ts`(`messages` の `T` / `F` の見本の両方向と、`receiverDecode` の「T and F decode as bool」と同じバイト列であること)、oscdesk-unity の EditMode テスト(`OscBinarySamplesTests`・`OscCodecTests`)
