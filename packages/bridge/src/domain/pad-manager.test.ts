@@ -608,7 +608,7 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
     }],
   })
 
-  function setupRows() {
+  function setupRows(lockedFor: (ref: LockRef) => string | null = () => null) {
     const publish = vi.fn<(frame: DownstreamFrame, target?: string) => void>()
     const fire = vi.fn<FirePad>(() => ({ ok: true }))
     const fireBundle = vi.fn<FirePadBundle>(() => ({ ok: true }))
@@ -617,6 +617,7 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
     const store = createNamedJsonStore({ dir, schema: PadDocumentStoredSchema, upgrade: upgradePadDocument, logInfo: vi.fn() })
     const manager = createPadManager({
       store, activeStore: createPadActiveFile({ dir, fs }), publish, fire, fireBundle, valuesStore, logInfo: vi.fn(), logWarn: vi.fn(), epoch: 'run1',
+      lockedBy: refs => lockedFor(refs[0]!),
     })
     const save = (pad: unknown, name = 'live') => manager.handleUiFrame({ v: 1, type: 'osc.padSave', name, pad } as UpstreamFrame, 'c1')
     return { manager, publish, fire, fireBundle, saved, save }
@@ -676,6 +677,29 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
       ['/mb/a/host', [{ type: 's', value: '127.0.0.1' }]],
     ])
     expect(saved.get('live')?.rows.find(row => row.column === 'port')?.value).toBe(9000)
+  })
+
+  it('does not send defaults to a row another browser holds the lock of', () => {
+    const { fire, save, saved } = setupRows(ref => 'key' in ref && ref.key === 'b' ? 'other' : null)
+    save(tablePad(['a']))
+    save(tablePad(['a', 'b', 'c']))
+    expect(sentTo(fire).map(([address]) => address)).toEqual(['/mb/keys', '/mb/c/host', '/mb/c/port'])
+    expect(saved.get('live')?.rows.map(row => row.key)).toEqual(['c', 'c'])
+  })
+
+  it('does not treat the key list address as a row when checking the locks of a sendValues action', () => {
+    // 行のキー "keys" は keysAddress(/mb/keys)と同じ段に当たるが、一覧は行のマスではない
+    const { manager, fireBundle, save, publish } = setupRows(ref => 'key' in ref && ref.key === 'keys' ? 'other' : null)
+    save(tablePad([]))
+    save(tablePad(['a', 'keys']))
+    const row = { ...tablePad(['a', 'keys']).widgets[0]!.actions[0]!, id: 'one', scope: 'row' }
+    const pad = tablePad(['a', 'keys'])
+    pad.widgets[0]!.actions = [row] as typeof pad.widgets[0]['actions']
+    save(pad)
+    publish.mockClear()
+    manager.handleUiFrame({ v: 1, type: 'osc.padAction', name: 'live', version: 'run1-3', widget: 'mb', action: 'one', key: 'a' }, 'c1')
+    expect(publish.mock.calls.map(([frame]) => frame.type)).not.toContain('notice')
+    expect(fireBundle).toHaveBeenCalledTimes(1)
   })
 
   it('keeps an existing pad without defaults as it was: added rows get no values', () => {

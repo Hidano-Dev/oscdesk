@@ -155,7 +155,7 @@ export function createPadManager(deps: {
    * 今の一覧を 1 メッセージ送り(同期の合図は付けない。行を消したことを次の同期まで知らないままにしない)、足した行は初めの値
    * (default)のある欄を保持値に入れて送る。送れた値だけを保持値に入れる(操作の値と同じ)。保持値が変わったかを返す
    */
-  const announceRowChanges = (previous: PadDocument, pad: PadDocument): boolean => {
+  const announceRowChanges = (previous: PadDocument, pad: PadDocument, clientId: ClientId): boolean => {
     const changes = uiRowChanges(previous, pad)
     for (const message of changes.keyLists) {
       const sent = deps.fire(message.address, message.args, 'pad')
@@ -165,6 +165,12 @@ export function createPadManager(deps: {
     for (const { widget, key } of changes.added) {
       const table = pad.widgets.find(candidate => candidate.id === widget)
       if (table?.kind !== 'table') continue
+      // ほかのブラウザが操作中の行へは初めの値を送らない(保存を通して行のロックを素通りさせない。HID-378。PR #191 のレビュー)
+      const locked = lockRejection([{ widget, key }], clientId, undefined)
+      if (locked !== null) {
+        logWarn('(WARN, BRIDGE)', `Defaults of ${widget}[${key}] not sent: ${locked}`)
+        continue
+      }
       for (const column of table.columns) {
         // ターゲットが持つ行から UI で管理する行に変えた表などで、引き継いだ値は初めの値で上書きしない
         if (column.default === undefined || values.hasCell(widget, key, column.id)) continue
@@ -181,7 +187,7 @@ export function createPadManager(deps: {
   }
 
   /** imported はプロジェクトの取り込みの値(今の値・保存した値の代わりに当て、保存し直す)。戻り値は捨てた値の数 */
-  const adopt = (name: string, pad: PadDocument, persist: boolean, imported?: PersistedPadValues): number => {
+  const adopt = (name: string, pad: PadDocument, persist: boolean, imported?: PersistedPadValues, clientId: ClientId = ''): number => {
     // 行の変化を知らせるのは同じパッドの採用し直し(保存)だけ。別のパッドへの切り替えは行を足す操作ではなく、取り込みは送らない
     const previous = imported === undefined && active?.name === name ? active.pad : null
     // 同じパッドの採用し直し(上書き保存・編集の保存)は今の値を、別のパッドへの切り替えはそのパッドの保存した値を当てる
@@ -191,7 +197,7 @@ export function createPadManager(deps: {
     const dropped = values.adopt(pad, from)
     lastOperatedAt.clear()
     warnedMismatch.clear()
-    const defaulted = previous !== null && announceRowChanges(previous, pad)
+    const defaulted = previous !== null && announceRowChanges(previous, pad, clientId)
     if (dropped > 0) {
       // 部品を消した・アドレスや型を変えた・行を消したパッドでは、もう当たらない値を捨てて保存し直す
       logInfo('(INFO, BRIDGE)', `Dropped ${String(dropped)} held pad value(s) that no longer fit pad "${name}".`)
@@ -333,7 +339,7 @@ export function createPadManager(deps: {
             reject(clientId, 'pad-rejected', formatStoreError(loaded.error, 'pad'))
             return true
           }
-          adopt(frame.name, loaded.value, true)
+          adopt(frame.name, loaded.value, true, undefined, clientId)
           // 今の規則に合わない部品を外して読んだ(D-174)。要求元だけに何を外したかを知らせる(保存し直したファイルの元は .backups にある)
           if (loaded.repairs !== undefined && loaded.repairs.length > 0) {
             deps.publish({ v: 1, type: 'notice', level: 'warn', code: 'pad-repaired', detail: `pad "${frame.name}": ${loaded.repairs.join('; ')}` }, clientId)
@@ -360,7 +366,7 @@ export function createPadManager(deps: {
             reject(clientId, 'pad-rejected', formatStoreError(saved.error, 'pad'))
             return true
           }
-          adopt(frame.name, saved.value, true)
+          adopt(frame.name, saved.value, true, undefined, clientId)
           return true
         }
         case 'osc.padDocumentEdit': {
@@ -410,8 +416,11 @@ export function createPadManager(deps: {
             reject(clientId, 'pad-action-rejected', planned.reason)
             return true
           }
-          // ロック中の行を含むなら、どの行へも送らずに断る(一部の行だけ送ると全行のアクションが半端に効く)
-          const locked = lockRejection(planned.messages.flatMap(message => refsOf(message.address, message.args)), clientId, undefined)
+          // ロック中の行を含むなら、どの行へも送らずに断る(一部の行だけ送ると全行のアクションが半端に効く)。
+          // 行の一覧(keysAddress)は行のマスではないので、表の根の下のアドレスでも行のロックに引かない(PR #191 のレビュー)
+          const table = active?.pad.widgets.find(candidate => candidate.id === frame.widget)
+          const keysAddress = table?.kind === 'table' && table.rows.source === 'ui' ? table.rows.keysAddress : undefined
+          const locked = lockRejection(planned.messages.filter(message => message.address !== keysAddress).flatMap(message => refsOf(message.address, message.args)), clientId, undefined)
           if (locked !== null) {
             deps.publish({ v: 1, type: 'notice', level: 'error', code: 'locked', detail: locked }, clientId)
             return true
