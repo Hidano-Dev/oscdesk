@@ -344,6 +344,23 @@ describe('select options from the target VALS (D-179)', () => {
     expect(values.resendMessages()).toEqual([])
   })
 
+  it('lets a composite change one stale target option while another stale one stays as held', () => {
+    const TWO = { id: 'two', kind: 'composite', row: 0, column: 0, label: 'Two', address: '/two', fields: [
+      { id: 'a', kind: 'select', label: 'a', type: 's', options: [], optionsFromTarget: true },
+      { id: 'b', kind: 'select', label: 'b', type: 's', options: [], optionsFromTarget: true },
+    ] }
+    let palette = [{ address: '/two', range: range(['x'], ['y']) }]
+    const values = createPadValues({ targetPalette: () => palette })
+    values.adopt(pad([TWO]), { widgets: [], rows: [] })
+    commit(values.set('two', ['x', 'y']))
+    // 両方の値がターゲットの候補から消える
+    palette = [{ address: '/two', range: range(['p'], ['q']) }]
+    expect(commit(values.set('two', ['p', 'y']))).toMatchObject({ args: [{ type: 's', value: 'p' }, { type: 's', value: 'y' }] })
+    expect(commit(values.set('two', ['p', 'q']))).toMatchObject({ args: [{ type: 's', value: 'p' }, { type: 's', value: 'q' }] })
+    // 触った引数は今の候補で確かめる
+    expect(values.set('two', ['x', 'q'])).toEqual({ ok: false, reason: 'not-an-option (two.a)' })
+  })
+
   it('reads an f echo as the VALS candidate it rounds to', () => {
     const F_SELECT = { id: 'gain', kind: 'select', row: 0, column: 0, label: 'Gain', address: '/gain', type: 'f', options: [], optionsFromTarget: true }
     const values = createPadValues({ targetPalette: () => [{ address: '/gain', range: range([0.1, 0.2]) }] })

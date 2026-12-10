@@ -163,12 +163,15 @@ function scalarArg(control: Control, value: PadValue, vals?: TargetVals): OscArg
 }
 
 /** 値を持つ部品・組み合わせの型の値を OSC の引数にする(型と値域を確かめる) */
-export function holderArgs(widget: ValueHolder, value: PadValue, valsAt?: TargetValsAt): ArgsResult {
+export function holderArgs(widget: ValueHolder, value: PadValue, valsAt?: TargetValsAt, held?: PadValue): ArgsResult {
   if (widget.kind === 'composite') {
     if (!Array.isArray(value) || value.length !== widget.fields.length) return { ok: false, reason: `type-mismatch: ${widget.id} expects ${String(widget.fields.length)} values` }
     const args: OscArg[] = []
     for (const [index, field] of widget.fields.entries()) {
-      const arg = scalarArg(field, value[index]!, valsAt === undefined ? undefined : () => valsAt(index))
+      // 組み合わせは全引数を 1 メッセージで送るので、触っていない引数(保持値と同じ値)は候補への所属を問わない。問うと、ターゲットの
+      // 候補から消えた値を 2 つ以上持つ組み合わせは、どちらを選び直してももう片方で断られ、新しい候補へ変えられなくなる(PR #192 のレビュー)
+      const unchanged = Array.isArray(held) && held.length === value.length && held[index] === value[index]
+      const arg = scalarArg(field, value[index]!, valsAt === undefined || unchanged ? undefined : () => valsAt(index))
       if (typeof arg === 'string') return { ok: false, reason: `${arg} (${widget.id}.${field.id})` }
       args.push(arg)
     }
@@ -426,10 +429,11 @@ export function createPadValues(deps: {
       if (widget === undefined) return { ok: false, reason: widgetsById.has(widgetId) ? `not-a-value-widget: ${widgetId}` : `unknown-widget: ${widgetId}` }
       if (widget.readOnly === true) return { ok: false, reason: `read-only: ${widgetId}` }
       // 操作した部品の値域で確かめてから、持ち主の型で送る(同じアドレスの型を 1 つに揃える)
-      const own = holderArgs(widget, value, valsAt(widget.address))
+      const previous = held.get(widget.address)?.value
+      const own = holderArgs(widget, value, valsAt(widget.address), previous)
       if (!own.ok) return own
       const owner = owners.get(widget.address)!
-      const sent = owner === widget ? own : holderArgs(owner, value, valsAt(widget.address))
+      const sent = owner === widget ? own : holderArgs(owner, value, valsAt(widget.address), previous)
       if (!sent.ok) return { ok: false, reason: `owner-mismatch: ${owner.id} ${sent.reason}` }
       const address = widget.address
       return {
