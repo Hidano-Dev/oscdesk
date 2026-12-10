@@ -361,6 +361,20 @@ describe('select options from the target VALS (D-179)', () => {
     expect(values.set('two', ['x', 'q'])).toEqual({ ok: false, reason: 'not-an-option (two.a)' })
   })
 
+  it('treats an untouched f field echoed through float32 as unchanged', () => {
+    const MIX = { id: 'mix', kind: 'composite', row: 0, column: 0, label: 'Mix', address: '/mix', fields: [
+      { id: 'n', kind: 'number', label: 'n', type: 'i' },
+      { id: 'g', kind: 'select', label: 'g', type: 'f', options: [], optionsFromTarget: true },
+    ] }
+    let palette = [{ address: '/mix', range: [null, { min: null, max: null, vals: [0.1] }] }]
+    const values = createPadValues({ targetPalette: () => palette })
+    values.adopt(pad([MIX]), { widgets: [], rows: [] })
+    commit(values.set('mix', [1, 0.1]))
+    palette = [{ address: '/mix', range: [null, { min: null, max: null, vals: [0.5] }] }]
+    // 画面はエコーの float32 の値(0.10000000149…)を触っていない引数に使う
+    expect(commit(values.set('mix', [2, Math.fround(0.1)]))).toMatchObject({ args: [{ type: 'i', value: 2 }, { type: 'f' }] })
+  })
+
   it('reads an f echo as the VALS candidate it rounds to', () => {
     const F_SELECT = { id: 'gain', kind: 'select', row: 0, column: 0, label: 'Gain', address: '/gain', type: 'f', options: [], optionsFromTarget: true }
     const values = createPadValues({ targetPalette: () => [{ address: '/gain', range: range([0.1, 0.2]) }] })

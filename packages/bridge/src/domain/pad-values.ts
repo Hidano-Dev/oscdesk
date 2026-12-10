@@ -170,7 +170,11 @@ export function holderArgs(widget: ValueHolder, value: PadValue, valsAt?: Target
     for (const [index, field] of widget.fields.entries()) {
       // 組み合わせは全引数を 1 メッセージで送るので、触っていない引数(保持値と同じ値)は候補への所属を問わない。問うと、ターゲットの
       // 候補から消えた値を 2 つ以上持つ組み合わせは、どちらを選び直してももう片方で断られ、新しい候補へ変えられなくなる(PR #192 のレビュー)
-      const unchanged = Array.isArray(held) && held.length === value.length && held[index] === value[index]
+      // f は float32 で往復するので、エコー(画面の表示値)由来の値も float32 で同じなら触っていないとみなす(PR #192 のレビュー)
+      const before = Array.isArray(held) && held.length === value.length ? held[index] : undefined
+      const after = value[index]
+      const unchanged = before !== undefined && (before === after
+        || (field.type === 'f' && typeof before === 'number' && typeof after === 'number' && Math.fround(before) === Math.fround(after)))
       const arg = scalarArg(field, value[index]!, valsAt === undefined || unchanged ? undefined : () => valsAt(index))
       if (typeof arg === 'string') return { ok: false, reason: `${arg} (${widget.id}.${field.id})` }
       args.push(arg)
