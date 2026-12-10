@@ -480,6 +480,12 @@ export function createPadManager(deps: {
    * 同期の途中なら、同期は版の照合で次の段から打ち切られる(消したパッドの値を送り続けない)。UI は一覧の active: null で画面を外す
    */
   const removePad = (name: string, clientId: ClientId) => {
+    // 一覧にある名前(大文字小文字まで一致)だけを消す。Windows・macOS のファイルシステムは大文字小文字を区別しないので、
+    // `LIVE` で採用中の `live` のファイルを消しながら、名前の比較では採用中と見なさずに採用を残すことがある(PR レビュー)
+    if (!deps.store.list().includes(name)) {
+      reject(clientId, 'pad-delete-rejected', formatStoreError({ kind: 'not-found', name }, 'pad'))
+      return
+    }
     const removed = deps.store.remove(name)
     if (!removed.ok) {
       reject(clientId, 'pad-delete-rejected', formatStoreError(removed.error, 'pad'))
@@ -496,6 +502,10 @@ export function createPadManager(deps: {
       rowKeyIndex = null
       deps.activeStore.clear()
       deps.resend?.forgetUnfinished()
+    } else if (active === null && deps.activeStore.load() === name) {
+      // 起動時の復元に失敗して採用なしのまま、.active.json がそのパッドを指していた。残すと、同じ名前で後から作ったパッドを
+      // 選ばれていないのに再起動で採用する
+      deps.activeStore.clear()
     }
     logInfo('(INFO, BRIDGE)', `Pad "${name}" deleted${wasActive ? ' (it was adopted, so no pad is adopted now)' : ''}.`)
     deps.publish(listFrame())

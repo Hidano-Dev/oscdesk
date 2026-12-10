@@ -1034,6 +1034,27 @@ describe('deleting a saved pad (HID-568・D-185)', () => {
     expect(publish.mock.calls.find(([frame]) => frame.type === 'osc.padValues')?.[0]).toMatchObject({ full: true, widgets: [], rows: [] })
   })
 
+  it('deletes only a listed name with the same case, so a case-insensitive file system cannot drop the adopted pad\'s file', () => {
+    const { manager, publish, store } = setupV2()
+    manager.handleUiFrame({ v: 1, type: 'osc.padDelete', name: 'LIVE' }, 'c2')
+    expect(noticeOf(publish)).toEqual(['pad-delete-rejected: pad "LIVE" not found'])
+    expect(store.list()).toEqual(['live'])
+  })
+
+  it('clears a selection file that points at the deleted pad even when its restore failed', () => {
+    const { manager, publish, create } = setupV2()
+    manager.handleUiFrame({ v: 1, type: 'osc.padSave', name: 'broken', pad: V2 }, 'c1')
+    // 復元できないファイルにする(採用なしのまま .active.json は broken を指す)
+    fs.writeFileSync(path.join(dir, 'broken.json'), '{ not json')
+    const restarted = create('run2')
+    restarted.start()
+    expect(fs.readFileSync(path.join(dir, '.active.json'), 'utf8')).toContain('broken')
+    publish.mockClear()
+    restarted.handleUiFrame({ v: 1, type: 'osc.padDelete', name: 'broken' }, 'c1')
+    expect(noticeOf(publish)).toEqual(['pad-deleted: pad "broken" deleted'])
+    expect(fs.existsSync(path.join(dir, '.active.json'))).toBe(false)
+  })
+
   it('tells only the sender when the pad does not exist and changes nothing', () => {
     const { manager, publish, store } = setupV2()
     manager.handleUiFrame({ v: 1, type: 'osc.padDelete', name: 'missing' }, 'c2')

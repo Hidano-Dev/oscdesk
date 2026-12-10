@@ -1293,6 +1293,20 @@
       "note": "osc.padLoad で読んだ保存済みのパッドが今の規則に合わず、合わない部品(表の keysAddress は欄だけ)を外して採用したことを要求元にだけ知らせる(D-174)。元のファイルはブリッジの .backups に残る"
     },
     {
+      "name": "downstream-notice-pad-deleted",
+      "direction": "downstream",
+      "valid": true,
+      "frame": { "v": 1, "type": "notice", "level": "info", "code": "pad-deleted", "detail": "pad \"take-02\" deleted" },
+      "note": "osc.padDelete で消したことを要求元にだけ知らせる(HID-568・D-185)。一覧は全 UI への osc.padList で配る"
+    },
+    {
+      "name": "downstream-notice-pad-delete-rejected",
+      "direction": "downstream",
+      "valid": true,
+      "frame": { "v": 1, "type": "notice", "level": "error", "code": "pad-delete-rejected", "detail": "pad \"take-02\" not found" },
+      "note": "無い名前(一覧に大文字小文字まで一致する名前が無い)・消せない場合。何も変えない"
+    },
+    {
       "name": "downstream-notice-network-settings-applied",
       "direction": "downstream",
       "valid": true,
