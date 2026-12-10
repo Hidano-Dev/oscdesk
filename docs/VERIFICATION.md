@@ -1249,6 +1249,17 @@ node packages/mock-unity/dist/mock-unity.js --listen-port 7090 --reply-host 127.
 9. **撤去したフレーム**(任意): WebSocket クライアント(`npx wscat -c ws://127.0.0.1:7080` 等)で `{"v":1,"type":"surfaceRequest"}`・`{"v":1,"type":"destinationsScan"}`・`{"v":1,"type":"catalogRequest"}`・`{"v":1,"type":"osc.padRequest"}` を送る。**期待**: どれも不正なフレームとして捨てられ(要求元に `notice` の `invalid-frame`)、接続は切れない。ブラウザで `http://localhost:7080/surfaces` を開くと 404
 10. 撤去の前に保存したサーフェス定義(`surfaces/*.json`)と保持値(`surfaces/.values/<名前>.values.json`)がある作業フォルダで起動する。**期待**: 起動は止まらず、それらのファイルは読まれず消されもしない(残ったまま)
 
+## HID-557: UI で管理する行の一覧と初めの値の送信・値を送ってからトリガするアクション(D-178)
+
+自動テスト: `packages/shared/src/pad-document.test.ts`・`pad-repair.test.ts`・`protocol/pad-document-samples.json`(`default` と `sendValues`)、`packages/bridge/src/domain/pad-values.test.ts`・`pad-manager.test.ts`・`pad-document-editor.test.ts`・`surface-core/surface-core.test.ts`、`tests/e2e/osc-pad.e2e.test.ts`(行を足す・消す保存の直後の一覧と初めの値、bundle のアクション)。**認証が無いため信頼できる LAN 内でのみ試すこと。インターネットや信頼できないネットワークへ公開しない。** WebSocket クライアント(`npx wscat -c ws://127.0.0.1:7080` 等)で確かめる。
+
+1. mock-unity を `node packages/mock-unity/dist/mock-unity.js --listen-port 7090 --reply-host 127.0.0.1 --reply-port 7091` で起動し、直下の `start-oscdesk.bat` でブリッジを起動して WebSocket クライアントでつなぐ
+2. 次のパッドを保存する: `{"v":1,"type":"osc.padSave","name":"mb","pad":{"format":"oscdesk-pad","version":2,"rows":1,"columns":1,"widgets":[{"id":"mb","kind":"table","row":0,"column":0,"label":"MB","address":"/mb","rows":{"source":"ui","keys":[{"key":"a","label":"A"}],"max":4,"keysAddress":"/mb/keys"},"columns":[{"id":"host","kind":"text","label":"Host","address":"host","type":"s","default":"127.0.0.1"},{"id":"port","kind":"number","label":"Port","address":"port","type":"i","min":1,"max":65535,"default":7000}],"actions":[{"id":"apply","label":"Apply","scope":"row","address":"apply","args":[{"type":"i","value":1}],"sendValues":true}]}]}}`。**期待**: 初めの採用なので何も送られない(`/mb/keys` のエコーが来ない)
+3. 同じパッドの `keys` に `{"key":"b","label":"B"}` を足して保存し直す。**期待**: `/mb/keys`(`a`・`b`)、`/mb/b/host`(`127.0.0.1`)、`/mb/b/port`(7000)の順にエコーが届き、`osc.padValues`(`full: true`)の `rows` に `b` の 2 つの値が載る。`a` の行には何も送られない
+4. `keys` を `b` だけにして保存し直す。**期待**: `/mb/keys`(`b`)だけが届く。行の名前(`label`)だけを変えた保存では何も届かない
+5. 最新の `osc.padDocument` の `version` で `{"v":1,"type":"osc.padAction","name":"mb","version":"<version>","widget":"mb","action":"apply","key":"b"}` を送る。**期待**: `/mb/keys` → `/mb/b/host` → `/mb/b/port` → `/mb/b/apply` の順にエコーが届き、送信ログ(`osc.sentLog`)ではこの 4 件が同じ `batch`(`size: 4`)に並ぶ
+6. パッドの JSON で `port` の `default` を `0` にして保存する。**期待**: `pad-rejected`(`default is out of range`)で断られ、パッドは変わらない
+
 ## HID-559: 選択の候補をターゲットの OSCQuery の VALS から実行時に取る(D-179)
 
 自動テスト: `corepack pnpm test`。shared の `pad-target-options.test.ts`・`pad-document.test.ts`(`protocol/pad-document-samples.json` の `accept-select-options-from-target`)、ブリッジの `pad-values.test.ts`・`pad-document-editor.test.ts`、SPA の `pad.dom.test.tsx`、E2E の `tests/e2e/oscquery.e2e.test.ts`(PATH_CHANGED で増えた候補を送れる)。**認証が無いため信頼できる LAN 内でのみ試すこと。インターネットや信頼できないネットワークへ公開しない。** 画面は開発用の軽量ブラウザ(Playwright の Chromium など)で確かめ、普段使いのブラウザのプロファイルは使わない。
@@ -1259,4 +1270,3 @@ node packages/mock-unity/dist/mock-unity.js --listen-port 7090 --reply-host 127.
 4. `mic.json` の VALS を `["usb","line","bt"]` に書き換えて保存する。**期待**: 数秒以内に(mock-unity が PATH_CHANGED を送り、ブリッジが読み直す)、パッドを編集し直さずに選択の候補が `usb`・`line`・`bt` になる。`bt` を選ぶと送信ログに `/lip/mic` `s bt` が出る
 5. VALS を `["line"]` に戻す。**期待**: 候補から `bt` が消え、選択には `bt(候補に無い)` と出る(保持値は消えない)。「同期」タブで宛先へ同期すると `bt` が送られる(保持値は候補への所属を問わずに再送する)
 6. mock-unity を止めてブリッジを再起動する。**期待**: パッドの保持値 `bt` は捨てられずに残る(起動直後に名前空間を読めなくても、`(候補に無い)` と出るだけ)
-

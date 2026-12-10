@@ -151,6 +151,9 @@ const columnBase = {
   resend: z.boolean().default(true),
   // 欄の一括トグル(トグルの欄だけ。意味検証で見る)。全行を同じ値にする
   bulk: z.boolean().optional(),
+  // 行を足したときの初めの値(HID-557)。UI で管理する行を足した保存の直後に保持値へ入れて送る(サーフェス定義の
+  // keysFrom.source: ui が既定値の行を作って送っていたのと同じ)。欄の型と値域に合うかは意味検証(padColumnDefaultProblem)で見る
+  default: z.union([z.boolean(), z.number().finite(), z.string()]).optional(),
 }
 /** 表の欄 1 つ */
 export const PadTableColumnSchema = z.discriminatedUnion('kind', [
@@ -179,7 +182,9 @@ export const PadTableRowsSchema = z.discriminatedUnion('source', [
 
 /**
  * 表のアクション。row: 各行の末尾に出し、押した行の /<表のアドレス>/<キー>/<address> へ args を送る。
- * all: 表に 1 つ出し、全行について行ごとに同じものを送る
+ * all: 表に 1 つ出し、全行について行ごとに同じものを送る。
+ * sendValues: 決まった値の前に、その範囲の行の「送り直す」欄の保持値(UI で管理する行で keysAddress があれば行の一覧も)を
+ * 送る(HID-557。旧アクションの steps の「値を送ってからトリガ」。D-073・D-074)。1 データグラムに収まれば 1 つの bundle にする
  */
 export const PadTableActionSchema = z.object({
   id: IdentifierSchema,
@@ -187,6 +192,7 @@ export const PadTableActionSchema = z.object({
   scope: z.enum(['row', 'all']),
   address: PadRelativeAddressSchema,
   args: z.array(PadArgSchema).max(PAD_DOCUMENT.MAX_ARGS),
+  sendValues: z.boolean().optional(),
 }).strict()
 
 const valueBase = { ...commonFields, address: PadAddressSchema, ...holdingFields }
@@ -302,6 +308,30 @@ export function collectControlIssues(control: PadControl, path: (string | number
   return issues
 }
 
+/**
+ * 表の欄の初めの値(default)が欄の型と値域に合わなければ理由を返す(HID-557)。保存の検証と、編集で欄の型・値域・候補を
+ * 変えたときに合わなくなった初めの値を外す編集の規則が同じ判定を使う
+ */
+export function padColumnDefaultProblem(column: PadTableColumn): string | null {
+  const value = column.default
+  if (value === undefined) return null
+  switch (column.kind) {
+    case 'toggle':
+      return typeof value === 'boolean' ? null : 'default of a toggle column must be a boolean'
+    case 'slider':
+    case 'number':
+      if (typeof value !== 'number') return `default of a ${column.kind} column must be a number`
+      if (!numberFits(column.type, value)) return `default does not fit type ${column.type}`
+      if ((column.min !== undefined && value < column.min) || (column.max !== undefined && value > column.max)) return 'default is out of range'
+      return null
+    case 'select':
+      return column.options.some(option => option.value === value) ? null : 'default must be one of the options'
+    case 'text':
+      if (typeof value !== 'string' || !OscStringSchema.safeParse(value).success) return 'default of a text column must be an OSC string'
+      return value.length > (column.maxLength ?? PAD_DOCUMENT.MAX_STRING_CHARS) ? 'default is longer than maxLength' : null
+  }
+}
+
 /** OSC の文字列 1 つの大きさ(UTF-8 + 終端の NUL を 4 バイトに揃える) */
 const oscStringBytes = (text: string) => Math.ceil((new TextEncoder().encode(text).length + 1) / 4) * 4
 /** 行のキーの並び(s をキーの数だけ)を keysAddress へ送る OSC メッセージの大きさ */
@@ -321,7 +351,11 @@ function tableIssues(table: PadTableWidget, path: (string | number)[]): PadIssue
     if (columnAddresses.has(column.address)) issues.push({ path: [...here, 'address'], message: `duplicate column address "${column.address}"` })
     columnAddresses.add(column.address)
     if (column.bulk === true && column.kind !== 'toggle') issues.push({ path: [...here, 'bulk'], message: 'bulk needs a toggle column' })
+    const issuesBefore = issues.length
     issues.push(...collectControlIssues(column, here))
+    // 値域・候補そのものが壊れていれば初めの値は比べられない(二重に報告しない)
+    const defaultProblem = issues.length === issuesBefore ? padColumnDefaultProblem(column) : null
+    if (defaultProblem !== null) issues.push({ path: [...here, 'default'], message: defaultProblem })
   })
   const actionIds = new Set<string>()
   ;(table.actions ?? []).forEach((action, index) => {

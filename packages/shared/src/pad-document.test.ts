@@ -181,3 +181,25 @@ describe('row key lists that collide with held addresses (HID-501)', () => {
     expect(PadDocumentSchema.safeParse(doc([uiTable('a', '/member', 0, '/member/keys'), uiTable('b', '/slot', 1, '/slot/keys')])).success).toBe(true)
   })
 })
+
+describe('table column defaults (HID-557)', () => {
+  const tableWith = (column: Record<string, unknown>) => ({
+    format: 'oscdesk-pad', version: 2, rows: 1, columns: 1,
+    widgets: [{ id: 'mb', kind: 'table', row: 0, column: 0, label: '', address: '/mb', rows: { source: 'ui', keys: [] }, columns: [{ id: 'c', label: '', address: 'c', ...column }] }],
+  })
+  const problems = (column: Record<string, unknown>) => {
+    const parsed = PadDocumentSchema.safeParse(tableWith(column))
+    return parsed.success ? [] : parsed.error.issues.map(issue => [issue.path.join('.'), issue.message])
+  }
+
+  it('names the column whose default does not fit', () => {
+    expect(problems({ kind: 'slider', type: 'f', min: 0, max: 1, default: 2 })).toEqual([['widgets.0.columns.0.default', 'default is out of range']])
+    expect(problems({ kind: 'text', type: 's', maxLength: 3, default: 'long' })).toEqual([['widgets.0.columns.0.default', 'default is longer than maxLength']])
+    expect(problems({ kind: 'toggle', type: 'T', default: 'yes' })).toEqual([['widgets.0.columns.0.default', 'default of a toggle column must be a boolean']])
+    expect(problems({ kind: 'number', type: 'f', default: 1e300 })).toEqual([['widgets.0.columns.0.default', 'default does not fit type f']])
+  })
+
+  it('does not report the default again when the range itself is broken', () => {
+    expect(problems({ kind: 'slider', type: 'i', min: 5, max: 1, default: 3 })).toEqual([['widgets.0.columns.0.max', 'max must be greater than min']])
+  })
+})

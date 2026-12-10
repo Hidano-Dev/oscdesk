@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { PAD_DOCUMENT, PadDocumentSchema, type PadDocument } from '@oscdesk/shared'
 
-import { createPadValues, holderArgs, MAX_HELD_CELLS, padArgsToOsc, withAddresses } from './pad-values'
+import { createPadValues, holderArgs, MAX_HELD_CELLS, padArgsToOsc, uiRowChanges, withAddresses } from './pad-values'
 
 const pad = (widgets: unknown[], rows = 4, columns = 4): PadDocument =>
   PadDocumentSchema.parse({ format: 'oscdesk-pad', version: 2, rows, columns, widgets })
@@ -260,6 +260,8 @@ describe('pad held values (D-169)', () => {
         { address: '/member/m01/reset', args: [{ type: 'i', value: 1 }] },
         { address: '/member/m02/reset', args: [{ type: 'i', value: 1 }] },
       ],
+      bundle: false,
+      keyList: false,
     })
     expect(values.actionMessages('members', 'ghost', undefined)).toEqual({ ok: false, reason: 'unknown-action: members.ghost' })
   })
@@ -272,6 +274,8 @@ describe('pad held values (D-169)', () => {
     expect(values.actionMessages('lights', 'off', undefined, () => namespace)).toEqual({
       ok: true,
       messages: ['l09', 'l01', 'l02'].map(key => ({ address: `/light/${key}/off`, args: [{ type: 'i', value: 0 }] })),
+      bundle: false,
+      keyList: false,
     })
     // 名前空間を渡さなければ保持値にある行だけ
     expect(values.actionMessages('lights', 'off', undefined)).toMatchObject({ ok: true, messages: [{ address: '/light/l09/off' }] })
@@ -284,6 +288,74 @@ describe('pad held values (D-169)', () => {
   it('converts a value for a widget without a pad (used by the owner check)', () => {
     expect(holderArgs(PadDocumentSchema.parse({ format: 'oscdesk-pad', version: 2, rows: 1, columns: 1, widgets: [SLIDER] }).widgets[0] as never, 0.1))
       .toEqual({ ok: true, args: [{ type: 'f', value: 0.1 }] })
+  })
+})
+
+describe('UI-managed rows and values sent with a table action (HID-557)', () => {
+  it('refuses a sendValues action whose messages exceed the bundle message limit', () => {
+    const keys = Array.from({ length: 300 }, (_, index) => `k${String(index)}`)
+    const values = adopted(pad([{ ...TABLE, rows: { source: 'ui', keys: keys.map(key => ({ key, label: '' })) }, actions: [{ id: 'all', label: '', scope: 'all', address: 'go', args: [], sendValues: true }] }]))
+    for (const key of keys) commit(values.setCell('members', key, 'active', true))
+    expect(values.actionMessages('members', 'all', undefined)).toEqual({ ok: false, reason: 'too-many-messages: 600 (limit 512)' })
+  })
+
+  const withRows = (keys: string[], extra: Record<string, unknown> = {}) => pad([{ ...TABLE, rows: { ...TABLE.rows, keys: keys.map(key => ({ key, label: key })) }, ...extra }])
+  const keyList = (...keys: string[]) => ({ address: '/member/keys', args: keys.map(value => ({ type: 's', value })) })
+
+  it('reports the key list and the added rows when the UI-managed rows change', () => {
+    expect(uiRowChanges(withRows(['m01', 'm02']), withRows(['m01', 'm03']))).toEqual({ keyLists: [keyList('m01', 'm03')], added: [{ widget: 'members', key: 'm03' }] })
+    // 削除と並べ替えは一覧だけ
+    expect(uiRowChanges(withRows(['m01', 'm02']), withRows(['m02']))).toEqual({ keyLists: [keyList('m02')], added: [] })
+    expect(uiRowChanges(withRows(['m01', 'm02']), withRows(['m02', 'm01']))).toEqual({ keyLists: [keyList('m02', 'm01')], added: [] })
+    // 行の名前だけを変えた保存では何も送らない
+    const relabeled = withRows(['m01', 'm02'])
+    ;(relabeled.widgets[0] as { rows: { keys: { label: string }[] } }).rows.keys[0]!.label = 'renamed'
+    expect(uiRowChanges(withRows(['m01', 'm02']), relabeled)).toEqual({ keyLists: [], added: [] })
+  })
+
+  it('treats every row of a table whose root address changed as added (its held values were dropped)', () => {
+    const moved = pad([{ ...TABLE, address: '/member2', rows: { ...TABLE.rows, keys: [{ key: 'm01', label: 'm01' }] } }])
+    expect(uiRowChanges(withRows(['m01']), moved)).toEqual({ keyLists: [keyList('m01')], added: [{ widget: 'members', key: 'm01' }] })
+  })
+
+  it('sends a new table list only when it has rows, and never for target-owned rows', () => {
+    const empty = pad([])
+    expect(uiRowChanges(empty, withRows(['m01']))).toEqual({ keyLists: [keyList('m01')], added: [{ widget: 'members', key: 'm01' }] })
+    expect(uiRowChanges(empty, withRows([]))).toEqual({ keyLists: [], added: [] })
+    expect(uiRowChanges(empty, pad([TARGET_TABLE]))).toEqual({ keyLists: [], added: [] })
+    // keysAddress の無い表も行は足す(初めの値は送る)が一覧は送らない
+    const noList = (keys: string[]) => pad([{ ...TABLE, rows: { source: 'ui', keys: keys.map(key => ({ key, label: key })) } }])
+    expect(uiRowChanges(noList(['m01']), noList(['m01', 'm02']))).toEqual({ keyLists: [], added: [{ widget: 'members', key: 'm02' }] })
+  })
+
+  it('puts the key list and the held resend values of the row before the fixed values of a sendValues action', () => {
+    const actions = [
+      { id: 'commit', label: 'Commit', scope: 'row', address: 'commit', args: [{ type: 'i', value: 1 }], sendValues: true },
+      { id: 'commitAll', label: 'All', scope: 'all', address: 'commitAll', args: [], sendValues: true },
+    ]
+    const values = adopted(withRows(['m01', 'm02'], { actions }))
+    commit(values.setCell('members', 'm01', 'active', true))
+    commit(values.setCell('members', 'm01', 'slot', 3))
+    commit(values.setCell('members', 'm02', 'active', false))
+    expect(values.actionMessages('members', 'commit', 'm01')).toEqual({
+      ok: true,
+      bundle: true,
+      keyList: true,
+      // slot は「送り直す」が切なので載せない
+      messages: [keyList('m01', 'm02'), { address: '/member/m01/active', args: [{ type: 'i', value: 1 }] }, { address: '/member/m01/commit', args: [{ type: 'i', value: 1 }] }],
+    })
+    expect(values.actionMessages('members', 'commitAll', undefined)).toEqual({
+      ok: true,
+      bundle: true,
+      keyList: true,
+      messages: [
+        keyList('m01', 'm02'),
+        { address: '/member/m01/active', args: [{ type: 'i', value: 1 }] },
+        { address: '/member/m02/active', args: [{ type: 'i', value: 0 }] },
+        { address: '/member/m01/commitAll', args: [] },
+        { address: '/member/m02/commitAll', args: [] },
+      ],
+    })
   })
 })
 

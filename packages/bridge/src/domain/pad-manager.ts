@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 
 import {
+  isInternalAddress,
   OSC_PAD_FORMAT,
   OSC_PAD_VERSION,
   type DownstreamFrame,
@@ -16,13 +17,15 @@ import { describeLockRef } from './lock-manager'
 import { formatStoreError, type NamedJsonStore } from './named-store'
 import { applyPadDocumentEdit, type PadDocumentEditResult } from './pad-document-editor'
 import { resendTargetKey, type PadResendSettings } from './pad-resend'
-import { createPadValues, padArgsToOsc, withAddresses, type PadValueEntries, type PersistedPadValues } from './pad-values'
+import { createPadValues, keyListMessage, padArgsToOsc, uiRowChanges, withAddresses, type PadValueEntries, type PersistedPadValues } from './pad-values'
 
 type ClientId = string
 type LogFn = (message?: unknown, ...optionalParams: unknown[]) => void
 
 /** 全宛先へ 1 メッセージ送る。origin は送信ログ(D-067)の契機。送れなければ理由を返す */
 export type FirePad = (address: string, args: readonly OscArg[], origin?: 'pad' | 'ui') => { ok: true } | { ok: false; reason: string }
+/** 全宛先へ並びを保って送る。1 データグラムに収まれば 1 つの bundle、収まらなければ順に 1 つずつ(HID-557) */
+export type FirePadBundle = (messages: readonly { address: string; args: readonly OscArg[] }[], origin?: 'pad' | 'ui') => { ok: true } | { ok: false; reason: string }
 
 /** 同期(自動の再送と手動の同期)の送り先 1 台。name は宛先名、host と port は実際に送る先 */
 export interface SyncTarget {
@@ -91,6 +94,13 @@ export function createPadManager(deps: {
   activeStore: PadActiveStore
   publish: (frame: DownstreamFrame, target?: ClientId) => void
   fire: FirePad
+  /** sendValues の表のアクションの送信(HID-557)。省くと fire で順に送る */
+  fireBundle?: FirePadBundle
+  /**
+   * 保存で変わった行の一覧と足した行の初めの値の送信(HID-557)。同期と同じ間隔で区切って送る(最大 1,000 行 × 16 欄を一度に撒かない)。
+   * items は送る直前に今の値を取り直す関数。省くと fire で続けて送る
+   */
+  firePaced?: (items: readonly (() => { address: string; args: readonly OscArg[] } | null)[], origin?: 'pad' | 'ui') => void
   /** 保持値の保存先。省くと保存も復元もしない */
   valuesStore?: PadValuesStore
   /** 自動の再送の設定(D-165)。省くと自動の再送をしない */
@@ -149,8 +159,66 @@ export function createPadManager(deps: {
     if (active !== null) deps.valuesStore?.save(active.name, values.snapshot())
   }
 
+  /**
+   * 同じパッドの採用し直しで UI で管理する行が変わったら、ターゲットへ知らせる(HID-557)。行の一覧が変わった表は keysAddress へ
+   * 今の一覧を 1 メッセージ送り(同期の合図は付けない。行を消したことを次の同期まで知らないままにしない)、足した行は初めの値
+   * (default)のある欄を保持値に入れて送る。送れた値だけを保持値に入れる(操作の値と同じ)。保持値が変わったかを返す
+   */
+  const announceRowChanges = (name: string, previous: PadDocument, pad: PadDocument, clientId: ClientId): boolean => {
+    const changes = uiRowChanges(previous, pad)
+    // 送るものは送る直前に今の値を取り直す(間引いて送る間に操作された値を初めの値で上書きしない・消した行や別のパッドへ送らない)。
+    // 行の一覧は値より先に送る(D-169 の並び)
+    const items: (() => { address: string; args: readonly OscArg[] } | null)[] = []
+    for (const message of changes.keyLists) {
+      const widget = pad.widgets.find(candidate => candidate.kind === 'table' && candidate.rows.source === 'ui' && candidate.rows.keysAddress === message.address)
+      const tableId = widget?.id
+      items.push(() => {
+        if (active?.name !== name || tableId === undefined) return null
+        const table = active.pad.widgets.find(candidate => candidate.id === tableId)
+        return table?.kind === 'table' ? keyListMessage(table) : null
+      })
+    }
+    let changed = false
+    for (const { widget, key } of changes.added) {
+      const table = pad.widgets.find(candidate => candidate.id === widget)
+      if (table?.kind !== 'table') continue
+      // ほかのブラウザが操作中の行へは初めの値を送らない(保存を通して行のロックを素通りさせない。HID-378。PR #191 のレビュー)
+      const locked = lockRejection([{ widget, key }], clientId, undefined)
+      if (locked !== null) {
+        logWarn('(WARN, BRIDGE)', `Defaults of ${widget}[${key}] not sent: ${locked}`)
+        continue
+      }
+      for (const column of table.columns) {
+        // ターゲットが持つ行から UI で管理する行に変えた表などで、引き継いだ値は初めの値で上書きしない
+        if (column.default === undefined || values.hasCell(widget, key, column.id)) continue
+        const result = values.setCell(widget, key, column.id, column.default)
+        // 送れない値(予約アドレス)は保持値に入れない(送れた値だけを保持値に入れる。操作の値と同じ)
+        const refused = !result.ok ? result.reason : isInternalAddress(result.address) ? `internal-address: ${result.address}` : null
+        if (refused !== null || !result.ok) {
+          logWarn('(WARN, BRIDGE)', `Default of ${widget}[${key}].${column.id} not sent: ${refused ?? ''}`)
+          continue
+        }
+        if (result.commit().changed) changed = true
+        const columnId = column.id
+        items.push(() => (active?.name === name ? values.cellMessage(widget, key, columnId) : null))
+      }
+    }
+    if (deps.firePaced !== undefined) deps.firePaced(items, 'pad')
+    else {
+      for (const item of items) {
+        const message = item()
+        if (message === null) continue
+        const sent = deps.fire(message.address, message.args, 'pad')
+        if (!sent.ok) logWarn('(WARN, BRIDGE)', `Pad "${name}" row change not sent to ${message.address}: ${sent.reason}`)
+      }
+    }
+    return changed
+  }
+
   /** imported はプロジェクトの取り込みの値(今の値・保存した値の代わりに当て、保存し直す)。戻り値は捨てた値の数 */
-  const adopt = (name: string, pad: PadDocument, persist: boolean, imported?: PersistedPadValues): number => {
+  const adopt = (name: string, pad: PadDocument, persist: boolean, imported?: PersistedPadValues, clientId: ClientId = ''): number => {
+    // 行の変化を知らせるのは同じパッドの採用し直し(保存)だけ。別のパッドへの切り替えは行を足す操作ではなく、取り込みは送らない
+    const previous = imported === undefined && active?.name === name ? active.pad : null
     // 同じパッドの採用し直し(上書き保存・編集の保存)は今の値を、別のパッドへの切り替えはそのパッドの保存した値を当てる
     const from = imported ?? (active?.name === name ? values.snapshot() : deps.valuesStore?.load(name) ?? { widgets: [], rows: [] })
     revision += 1
@@ -158,12 +226,13 @@ export function createPadManager(deps: {
     const dropped = values.adopt(pad, from)
     lastOperatedAt.clear()
     warnedMismatch.clear()
+    const defaulted = previous !== null && announceRowChanges(name, previous, pad, clientId)
     if (dropped > 0) {
       // 部品を消した・アドレスや型を変えた・行を消したパッドでは、もう当たらない値を捨てて保存し直す
       logInfo('(INFO, BRIDGE)', `Dropped ${String(dropped)} held pad value(s) that no longer fit pad "${name}".`)
     }
     // 取り込んだ値は、捨てたものが無くてもファイルの値で保存し直す(前の保存の値を残さない)
-    if (dropped > 0 || imported !== undefined) persistValues()
+    if (dropped > 0 || imported !== undefined || defaulted) persistValues()
     // 取り込みは保持値を外から置き換えるので、UI に送信待ちの古い操作を捨てさせる(同じ内容のパッドでは画面を作り直さないため、
     // 捨てないと間引きの送信・入力欄の blur が取り込み前の値を新しい版で送る)。印は文書に載せる。値の全量に載せると、文書と値の
     // 全量の間に入った送信が新しい版で通る(PR #187 のレビュー)
@@ -299,7 +368,7 @@ export function createPadManager(deps: {
             reject(clientId, 'pad-rejected', formatStoreError(loaded.error, 'pad'))
             return true
           }
-          adopt(frame.name, loaded.value, true)
+          adopt(frame.name, loaded.value, true, undefined, clientId)
           // 今の規則に合わない部品を外して読んだ(D-174)。要求元だけに何を外したかを知らせる(保存し直したファイルの元は .backups にある)
           if (loaded.repairs !== undefined && loaded.repairs.length > 0) {
             deps.publish({ v: 1, type: 'notice', level: 'warn', code: 'pad-repaired', detail: `pad "${frame.name}": ${loaded.repairs.join('; ')}` }, clientId)
@@ -326,7 +395,7 @@ export function createPadManager(deps: {
             reject(clientId, 'pad-rejected', formatStoreError(saved.error, 'pad'))
             return true
           }
-          adopt(frame.name, saved.value, true)
+          adopt(frame.name, saved.value, true, undefined, clientId)
           return true
         }
         case 'osc.padDocumentEdit': {
@@ -376,10 +445,18 @@ export function createPadManager(deps: {
             reject(clientId, 'pad-action-rejected', planned.reason)
             return true
           }
-          // ロック中の行を含むなら、どの行へも送らずに断る(一部の行だけ送ると全行のアクションが半端に効く)
-          const locked = lockRejection(planned.messages.flatMap(message => refsOf(message.address, message.args)), clientId, undefined)
+          // ロック中の行を含むなら、どの行へも送らずに断る(一部の行だけ送ると全行のアクションが半端に効く)。
+          // 先頭に置いた行の一覧(keysAddress)は行のマスではないので、表の根の下のアドレスでも行のロックに引かない。
+          // アドレスで除くと、同じアドレスのトリガまでロックを素通りするので、置いたメッセージだけを除く(PR #191 のレビュー)
+          const checked = planned.keyList ? planned.messages.slice(1) : planned.messages
+          const locked = lockRejection(checked.flatMap(message => refsOf(message.address, message.args)), clientId, undefined)
           if (locked !== null) {
             deps.publish({ v: 1, type: 'notice', level: 'error', code: 'locked', detail: locked }, clientId)
+            return true
+          }
+          if (planned.bundle && deps.fireBundle !== undefined) {
+            const result = deps.fireBundle(planned.messages, 'pad')
+            if (!result.ok) reject(clientId, 'pad-action-rejected', result.reason)
             return true
           }
           for (const message of planned.messages) {

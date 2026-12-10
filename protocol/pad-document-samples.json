@@ -242,6 +242,36 @@
       "valid": false,
       "note": "行のキーの一覧(keysAddress)と値の部品が同じアドレスだと、同期でアドレスの重複を除くときにどちらかが送られない(HID-501)",
       "pad": { "format": "oscdesk-pad", "version": 2, "rows": 2, "columns": 1, "widgets": [{ "id": "slots", "kind": "table", "row": 0, "column": 0, "label": "", "address": "/slot", "rows": { "source": "ui", "keys": [{ "key": "a", "label": "" }], "keysAddress": "/slot/keys" }, "columns": [{ "id": "name", "label": "", "address": "name", "kind": "text", "type": "s" }] }, { "id": "count", "kind": "number", "row": 1, "column": 0, "label": "", "address": "/slot/keys", "type": "i" }] }
+    },
+    {
+      "name": "table-column-defaults-and-send-values",
+      "valid": true,
+      "note": "表の欄の初めの値(default。行を足したときに保持値へ入れて送る)と、保持値を送ってからトリガするアクション(sendValues)。HID-557",
+      "pad": { "format": "oscdesk-pad", "version": 2, "rows": 1, "columns": 1, "widgets": [{ "id": "mb", "kind": "table", "row": 0, "column": 0, "label": "", "address": "/mb", "rows": { "source": "ui", "keys": [{ "key": "a", "label": "" }], "keysAddress": "/mb/keys" }, "columns": [{ "id": "host", "label": "", "address": "host", "kind": "text", "type": "s", "maxLength": 15, "default": "127.0.0.1" }, { "id": "port", "label": "", "address": "port", "kind": "number", "type": "i", "min": 1, "max": 65535, "default": 7000 }, { "id": "on", "label": "", "address": "on", "kind": "toggle", "type": "T", "default": false }, { "id": "mode", "label": "", "address": "mode", "kind": "select", "type": "s", "options": [{ "value": "nt" }, { "value": "cs" }], "default": "nt" }], "actions": [{ "id": "apply", "label": "Apply", "scope": "all", "address": "apply", "args": [{ "type": "T" }], "sendValues": true }] }] }
+    },
+    {
+      "name": "reject-column-default-out-of-range",
+      "valid": false,
+      "note": "初めの値は欄の値域の中(HID-557)",
+      "pad": { "format": "oscdesk-pad", "version": 2, "rows": 1, "columns": 1, "widgets": [{ "id": "mb", "kind": "table", "row": 0, "column": 0, "label": "", "address": "/mb", "rows": { "source": "ui", "keys": [{ "key": "a", "label": "" }], "keysAddress": "/mb/keys" }, "columns": [{ "id": "port", "label": "", "address": "port", "kind": "number", "type": "i", "min": 1, "max": 65535, "default": 0 }] }] }
+    },
+    {
+      "name": "reject-column-default-not-an-option",
+      "valid": false,
+      "note": "選択の欄の初めの値は候補の 1 つ(HID-557)",
+      "pad": { "format": "oscdesk-pad", "version": 2, "rows": 1, "columns": 1, "widgets": [{ "id": "mb", "kind": "table", "row": 0, "column": 0, "label": "", "address": "/mb", "rows": { "source": "ui", "keys": [{ "key": "a", "label": "" }], "keysAddress": "/mb/keys" }, "columns": [{ "id": "mode", "label": "", "address": "mode", "kind": "select", "type": "s", "options": [{ "value": "nt" }], "default": "cs" }] }] }
+    },
+    {
+      "name": "reject-column-default-wrong-type",
+      "valid": false,
+      "note": "トグルの欄の初めの値は真偽値(HID-557)",
+      "pad": { "format": "oscdesk-pad", "version": 2, "rows": 1, "columns": 1, "widgets": [{ "id": "mb", "kind": "table", "row": 0, "column": 0, "label": "", "address": "/mb", "rows": { "source": "ui", "keys": [{ "key": "a", "label": "" }], "keysAddress": "/mb/keys" }, "columns": [{ "id": "on", "label": "", "address": "on", "kind": "toggle", "type": "i", "default": 1 }] }] }
+    },
+    {
+      "name": "reject-column-default-not-int",
+      "valid": false,
+      "note": "i の数値の欄の初めの値は整数(HID-557)",
+      "pad": { "format": "oscdesk-pad", "version": 2, "rows": 1, "columns": 1, "widgets": [{ "id": "mb", "kind": "table", "row": 0, "column": 0, "label": "", "address": "/mb", "rows": { "source": "ui", "keys": [{ "key": "a", "label": "" }], "keysAddress": "/mb/keys" }, "columns": [{ "id": "n", "label": "", "address": "n", "kind": "number", "type": "i", "default": 1.5 }] }] }
     }
   ]
 }
