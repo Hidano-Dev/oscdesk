@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 
 import {
+  isInternalAddress,
   OSC_PAD_FORMAT,
   OSC_PAD_VERSION,
   type DownstreamFrame,
@@ -15,7 +16,7 @@ import { describeLockRef } from './lock-manager'
 import { formatStoreError, type NamedJsonStore } from './named-store'
 import { applyPadDocumentEdit, type PadDocumentEditResult } from './pad-document-editor'
 import { resendTargetKey, type PadResendSettings } from './pad-resend'
-import { createPadValues, padArgsToOsc, uiRowChanges, withAddresses, type PadValueEntries, type PersistedPadValues } from './pad-values'
+import { createPadValues, keyListMessage, padArgsToOsc, uiRowChanges, withAddresses, type PadValueEntries, type PersistedPadValues } from './pad-values'
 
 type ClientId = string
 type LogFn = (message?: unknown, ...optionalParams: unknown[]) => void
@@ -94,6 +95,11 @@ export function createPadManager(deps: {
   fire: FirePad
   /** sendValues の表のアクションの送信(HID-557)。省くと fire で順に送る */
   fireBundle?: FirePadBundle
+  /**
+   * 保存で変わった行の一覧と足した行の初めの値の送信(HID-557)。同期と同じ間隔で区切って送る(最大 1,000 行 × 16 欄を一度に撒かない)。
+   * items は送る直前に今の値を取り直す関数。省くと fire で続けて送る
+   */
+  firePaced?: (items: readonly (() => { address: string; args: readonly OscArg[] } | null)[], origin?: 'pad' | 'ui') => void
   /** 保持値の保存先。省くと保存も復元もしない */
   valuesStore?: PadValuesStore
   /** 自動の再送の設定(D-165)。省くと自動の再送をしない */
@@ -155,11 +161,19 @@ export function createPadManager(deps: {
    * 今の一覧を 1 メッセージ送り(同期の合図は付けない。行を消したことを次の同期まで知らないままにしない)、足した行は初めの値
    * (default)のある欄を保持値に入れて送る。送れた値だけを保持値に入れる(操作の値と同じ)。保持値が変わったかを返す
    */
-  const announceRowChanges = (previous: PadDocument, pad: PadDocument, clientId: ClientId): boolean => {
+  const announceRowChanges = (name: string, previous: PadDocument, pad: PadDocument, clientId: ClientId): boolean => {
     const changes = uiRowChanges(previous, pad)
+    // 送るものは送る直前に今の値を取り直す(間引いて送る間に操作された値を初めの値で上書きしない・消した行や別のパッドへ送らない)。
+    // 行の一覧は値より先に送る(D-169 の並び)
+    const items: (() => { address: string; args: readonly OscArg[] } | null)[] = []
     for (const message of changes.keyLists) {
-      const sent = deps.fire(message.address, message.args, 'pad')
-      if (!sent.ok) logWarn('(WARN, BRIDGE)', `Row list of pad "${active?.name ?? ''}" not sent to ${message.address}: ${sent.reason}`)
+      const widget = pad.widgets.find(candidate => candidate.kind === 'table' && candidate.rows.source === 'ui' && candidate.rows.keysAddress === message.address)
+      const tableId = widget?.id
+      items.push(() => {
+        if (active?.name !== name || tableId === undefined) return null
+        const table = active.pad.widgets.find(candidate => candidate.id === tableId)
+        return table?.kind === 'table' ? keyListMessage(table) : null
+      })
     }
     let changed = false
     for (const { widget, key } of changes.added) {
@@ -175,12 +189,24 @@ export function createPadManager(deps: {
         // ターゲットが持つ行から UI で管理する行に変えた表などで、引き継いだ値は初めの値で上書きしない
         if (column.default === undefined || values.hasCell(widget, key, column.id)) continue
         const result = values.setCell(widget, key, column.id, column.default)
-        const sent = result.ok ? deps.fire(result.address, result.args, 'pad') : result
-        if (!sent.ok) {
-          logWarn('(WARN, BRIDGE)', `Default of ${widget}[${key}].${column.id} not sent: ${sent.reason}`)
+        // 送れない値(予約アドレス)は保持値に入れない(送れた値だけを保持値に入れる。操作の値と同じ)
+        const refused = !result.ok ? result.reason : isInternalAddress(result.address) ? `internal-address: ${result.address}` : null
+        if (refused !== null || !result.ok) {
+          logWarn('(WARN, BRIDGE)', `Default of ${widget}[${key}].${column.id} not sent: ${refused ?? ''}`)
           continue
         }
-        if (result.ok && result.commit().changed) changed = true
+        if (result.commit().changed) changed = true
+        const columnId = column.id
+        items.push(() => (active?.name === name ? values.cellMessage(widget, key, columnId) : null))
+      }
+    }
+    if (deps.firePaced !== undefined) deps.firePaced(items, 'pad')
+    else {
+      for (const item of items) {
+        const message = item()
+        if (message === null) continue
+        const sent = deps.fire(message.address, message.args, 'pad')
+        if (!sent.ok) logWarn('(WARN, BRIDGE)', `Pad "${name}" row change not sent to ${message.address}: ${sent.reason}`)
       }
     }
     return changed
@@ -197,7 +223,7 @@ export function createPadManager(deps: {
     const dropped = values.adopt(pad, from)
     lastOperatedAt.clear()
     warnedMismatch.clear()
-    const defaulted = previous !== null && announceRowChanges(previous, pad, clientId)
+    const defaulted = previous !== null && announceRowChanges(name, previous, pad, clientId)
     if (dropped > 0) {
       // 部品を消した・アドレスや型を変えた・行を消したパッドでは、もう当たらない値を捨てて保存し直す
       logInfo('(INFO, BRIDGE)', `Dropped ${String(dropped)} held pad value(s) that no longer fit pad "${name}".`)

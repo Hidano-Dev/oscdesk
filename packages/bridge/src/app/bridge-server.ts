@@ -318,6 +318,7 @@ export async function startBridgeServer(options: {
       resend: padResend,
       fire: (address, args, origin) => padCore.firePad(address, args, origin),
       fireBundle: (messages, origin) => padCore.firePadBundle(messages, origin),
+      firePaced: (items, origin) => padCore.firePadPaced(items, origin),
       // 手動の同期は今の宛先に加えて、OSCQuery で見つけたターゲット(ホストと OSC の受信ポートの組。D-168)へも送れる。
       // 見つけたターゲットはターゲットがいる範囲の中だけなので(isAllowedHost)、任意のアドレスへは送らない
       syncTargets: selection => {

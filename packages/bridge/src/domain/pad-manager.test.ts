@@ -715,6 +715,34 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
     expect(publish.mock.calls.map(([frame]) => frame.type)).toContain('notice')
   })
 
+  it('hands the row changes of a save to the paced sender, which reads the held value when it sends (PR #191 security review)', () => {
+    const publish = vi.fn<(frame: DownstreamFrame, target?: string) => void>()
+    const fire = vi.fn<FirePad>(() => ({ ok: true }))
+    const paced: (() => { address: string; args: readonly unknown[] } | null)[][] = []
+    const store = createNamedJsonStore({ dir, schema: PadDocumentStoredSchema, upgrade: upgradePadDocument, logInfo: vi.fn() })
+    const manager = createPadManager({
+      store, activeStore: createPadActiveFile({ dir, fs }), publish, fire, firePaced: items => { paced.push([...items]) },
+      logInfo: vi.fn(), logWarn: vi.fn(), epoch: 'run1',
+    })
+    const save = (pad: unknown, name = 'live') => manager.handleUiFrame({ v: 1, type: 'osc.padSave', name, pad } as UpstreamFrame, 'c1')
+    save(tablePad(['a']))
+    save(tablePad(['a', 'b']))
+    expect(fire).not.toHaveBeenCalled()
+    expect(paced).toHaveLength(1)
+    // 送る前に操作された値は、初めの値でなく今の値で送る
+    manager.handleUiFrame({ v: 1, type: 'osc.padSetCell', name: 'live', version: 'run1-2', widget: 'mb', key: 'b', column: 'port', value: 9000 } as UpstreamFrame, 'c1')
+    expect(paced[0]!.map(item => item())).toEqual([
+      { address: '/mb/keys', args: [{ type: 's', value: 'a' }, { type: 's', value: 'b' }] },
+      { address: '/mb/b/host', args: [{ type: 's', value: '127.0.0.1' }] },
+      { address: '/mb/b/port', args: [{ type: 'i', value: 9000 }] },
+    ])
+    // 消した行・別のパッドへは送らない
+    save(tablePad(['a']))
+    expect(paced[0]!.slice(1).map(item => item())).toEqual([null, null])
+    save(tablePad(['x']), 'other')
+    expect(paced[0]![0]!()).toBeNull()
+  })
+
   it('keeps an existing pad without defaults as it was: added rows get no values', () => {
     const { fire, save, saved } = setupRows()
     const plain = (keys: string[]) => {
