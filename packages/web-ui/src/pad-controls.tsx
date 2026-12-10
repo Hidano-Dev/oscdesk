@@ -82,10 +82,14 @@ export function SliderControl({ control, binding, label }: { control: PadControl
   )
 }
 
+// 候補の <option> は値で印を付ける(位置で付けると、ターゲットの候補が開いている間に変わったとき、選んだ位置が別の候補を指す。D-181)。
+// 候補の値は型と値の組で重ならない(文書の意味検証と withTargetOptions が重なりを除く)
+const optionKey = (value: number | string) => `${typeof value}:${String(value)}`
+
 function SelectControl({ control, binding, label }: { control: PadControl; binding: Binding; label: string }) {
   const options = control.options ?? []
   const index = optionIndex(control, binding.value)
-  const current = index >= 0 ? String(index) : binding.value === null ? 'none' : 'outside'
+  const current = index >= 0 ? optionKey(options[index]!.value) : binding.value === null ? 'none' : 'outside'
   const selectRef = useRef<HTMLSelectElement>(null)
   // 値の配り直しで、DOM の選択を表示中の値に揃える(断られた選択を残さない)
   useEffect(() => {
@@ -104,7 +108,8 @@ function SelectControl({ control, binding, label }: { control: PadControl; bindi
         }}
         onBlur={() => binding.holdEnd()}
         onChange={(event) => {
-          const picked = options[Number(event.currentTarget.value)]
+          const key = event.currentTarget.value
+          const picked = options.find((option) => optionKey(option.value) === key)
           if (picked === undefined) return
           if (!binding.setDiscrete(picked.value)) event.currentTarget.value = current
           binding.holdEnd()
@@ -113,7 +118,7 @@ function SelectControl({ control, binding, label }: { control: PadControl; bindi
         {current === 'none' && <option value="none" disabled>—</option>}
         {/* 候補に無い値(保持値が候補の変更より古い)は消さずに表示だけで残す */}
         {current === 'outside' && <option value="outside" disabled>{`${formatValue(binding.value!)}(候補に無い)`}</option>}
-        {options.map((option, position) => <option key={position} value={String(position)}>{option.label ?? formatValue(option.value)}</option>)}
+        {options.map((option) => <option key={optionKey(option.value)} value={optionKey(option.value)}>{option.label ?? formatValue(option.value)}</option>)}
       </select>
     </label>
   )

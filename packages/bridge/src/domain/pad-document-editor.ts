@@ -132,13 +132,19 @@ function applyEdit(pad: PadDocument, edit: PadDocumentEdit): PadDocument {
     })
     case 'removeOption': return withOptions(pad, edit.widget, edit.part, options => {
       requireIndex(options, edit.index, 'その候補はありません')
-      if (options.length === 1) throw new PadEditError('候補は 1 つ以上要ります')
       options.splice(edit.index, 1)
-    })
+    }, true)
     case 'moveOption': return withOptions(pad, edit.widget, edit.part, options => { swap(options, edit.index, edit.delta) })
     case 'setOption': return withOptions(pad, edit.widget, edit.part, (options, type) => {
       requireIndex(options, edit.index, 'その候補はありません')
       options[edit.index] = optionOf(type, edit.raw, edit.label, options.filter((_, index) => index !== edit.index))
+    })
+    case 'setOptionsFromTarget': return withControl(pad, edit.widget, edit.part, (control) => {
+      if (control.kind !== 'select') throw new PadEditError('ターゲットの候補は選択だけが持ちます')
+      if (edit.optionsFromTarget) return { ...control, optionsFromTarget: true }
+      if (control.options.length === 0) throw new PadEditError('固定の候補が無いので、ターゲットの候補をやめられません(先に候補を足してください)')
+      const { optionsFromTarget: _dropped, ...rest } = control
+      return rest
     })
     case 'setResend': return setResend(pad, edit.widget, edit.part, edit.resend)
     case 'setReadOnly': return setReadOnly(pad, edit.widget, edit.readOnly)
@@ -553,7 +559,8 @@ function setValueType(control: Control, type: ValueType): Control {
       const value = convertValue(target, option.value)
       if (value !== undefined && !options.some(existing => existing.value === value)) options.push({ ...option, value })
     }
-    changed.options = options.length > 0 ? options : [{ value: target === 's' ? 'a' : 0 }]
+    // ターゲットの候補を取る選択は、固定の候補が空のままでよい(D-181)
+    changed.options = options.length > 0 || control.optionsFromTarget === true ? options : [{ value: target === 's' ? 'a' : 0 }]
   }
   return changed
 }
@@ -591,11 +598,13 @@ function setStep(control: Control, raw: string | null): Control {
 }
 
 /** 選択の候補の写しを change で変える */
-function withOptions(pad: PadDocument, widgetId: string, part: PadDocumentEditPart | undefined, change: (options: PadOption[], type: 'i' | 'f' | 's') => void): PadDocument {
+function withOptions(pad: PadDocument, widgetId: string, part: PadDocumentEditPart | undefined, change: (options: PadOption[], type: 'i' | 'f' | 's') => void, removing = false): PadDocument {
   return withControl(pad, widgetId, part, (control) => {
     if (control.kind !== 'select') throw new PadEditError('候補は選択だけが持ちます')
     const options = structuredClone(control.options)
     change(options, control.type)
+    // ターゲットの候補を取る選択は固定の候補を空にできる(D-181)。取らない選択は 1 つ以上要る
+    if (removing && options.length === 0 && control.optionsFromTarget !== true) throw new PadEditError('候補は 1 つ以上要ります')
     return { ...control, options }
   })
 }

@@ -1267,3 +1267,14 @@ node packages/mock-unity/dist/mock-unity.js --listen-port 7090 --reply-host 127.
 1. 次の内容を `member-ns.json` に保存し、mock-unity を `--oscquery-port 7100 --oscquery-namespace member-ns.json` で、ブリッジを設定の `oscQuery.targets` に `{"host":"127.0.0.1","port":7100}` を足して起動する: `{"CONTENTS":{"member":{"CONTENTS":{"m01":{"DESCRIPTION":"山田","CONTENTS":{"active":{"TYPE":"T","ACCESS":3}}},"m02":{"CONTENTS":{"active":{"TYPE":"T","ACCESS":3}}}}}}}`
 2. 「パッド」のタブで編集を入れ、表(アドレス `/member`、Inspector の行の出どころ「ターゲットが持つ行(OSCQuery)」、欄 `active` のトグル)を置いて保存する。**期待**: 表の行 `m01` は太字の名前が「山田」で、その横に小さく `m01` が出る。`m02` は説明が無いので名前が `m02`(キーの添え書きは無い)
 3. `member-ns.json` の `"山田"` を `"佐藤"` に書き換えて保存する。**期待**: mock-unity の `PATH_CHANGED` でブリッジが木を読み直し、行 `m01` の名前が「佐藤」に替わる(編集中ならパレットの「再読み込み」を押してもよい)
+
+## HID-559: 選択の候補をターゲットの OSCQuery の VALS から実行時に取る(D-181)
+
+自動テスト: `corepack pnpm test`。shared の `pad-target-options.test.ts`・`pad-document.test.ts`(`protocol/pad-document-samples.json` の `accept-select-options-from-target`)、ブリッジの `pad-values.test.ts`・`pad-document-editor.test.ts`、SPA の `pad.dom.test.tsx`、E2E の `tests/e2e/oscquery.e2e.test.ts`(PATH_CHANGED で増えた候補を送れる)。**認証が無いため信頼できる LAN 内でのみ試すこと。インターネットや信頼できないネットワークへ公開しない。** 画面は開発用の軽量ブラウザ(Playwright の Chromium など)で確かめ、普段使いのブラウザのプロファイルは使わない。
+
+1. 名前空間のファイル `mic.json` に `{"CONTENTS":{"lip":{"CONTENTS":{"mic":{"TYPE":"s","ACCESS":3,"RANGE":[{"VALS":["usb"]}]}}}}}` を書き、別の PowerShell で見本のターゲットを起動する: `node packages/mock-unity/dist/mock-unity.js --listen-port 7090 --reply-host 127.0.0.1 --reply-port 7091 --oscquery-port 7100 --oscquery-namespace mic.json --mdns`。直下の `start-oscdesk.bat` でブリッジを起動し、`http://localhost:7080/` を開く
+2. 「パッドを編集」をオンにし、パレットの `/lip/mic`(選択)を空きマスに置く。Inspector の「ターゲットの候補」をオンにし、候補 1(`usb`)を消す。**期待**: 固定の候補が無くなっても断られない。「ターゲットの候補」をオフにしようとすると「固定の候補が無いので、ターゲットの候補をやめられません…」が出る。保存して編集をオフにする
+3. 選択を開く。**期待**: 候補は `usb` だけ。選ぶと送信ログに `/lip/mic` `s usb` が出る
+4. `mic.json` の VALS を `["usb","line","bt"]` に書き換えて保存する。**期待**: 数秒以内に(mock-unity が PATH_CHANGED を送り、ブリッジが読み直す)、パッドを編集し直さずに選択の候補が `usb`・`line`・`bt` になる。`bt` を選ぶと送信ログに `/lip/mic` `s bt` が出る
+5. VALS を `["line"]` に戻す。**期待**: 候補から `bt` が消え、選択には `bt(候補に無い)` と出る(保持値は消えない)。「同期」タブで宛先へ同期すると `bt` が送られる(保持値は候補への所属を問わずに再送する)
+6. mock-unity を止めてブリッジを再起動する。**期待**: パッドの保持値 `bt` は捨てられずに残る(起動直後に名前空間を読めなくても、`(候補に無い)` と出るだけ)
