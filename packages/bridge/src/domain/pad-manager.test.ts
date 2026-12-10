@@ -731,6 +731,7 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
       const logWarn = vi.fn()
       const timers: (() => void)[] = []
       const sync = vi.fn()
+      let lockedKey: string | null = null
       const saved = new Map<string, PersistedPadValues>()
       const valuesStore = { load: (name: string) => saved.get(name) ?? null, save: (name: string, values: PersistedPadValues) => saved.set(name, values) }
       const store = createNamedJsonStore({ dir, schema: PadDocumentStoredSchema, upgrade: upgradePadDocument, logInfo: vi.fn() })
@@ -738,12 +739,13 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
         store, activeStore: createPadActiveFile({ dir, fs }), publish, fire, fireBundle, valuesStore, logInfo: vi.fn(), logWarn, epoch: 'run1',
         setTimeoutFn: callback => { timers.push(callback) },
         sync, syncTargets: () => ({ ok: true, targets: [{ name: 'other-pc', host: '10.0.0.9', port: 9000 }] }),
+        lockedBy: refs => refs.some(ref => 'key' in ref && ref.key === lockedKey) ? 'other' : null,
       })
       const save = (pad: unknown, name = 'live') => manager.handleUiFrame({ v: 1, type: 'osc.padSave', name, pad } as UpstreamFrame, 'c1')
       const drain = () => {
         while (timers.length > 0) timers.shift()!()
       }
-      return { manager, publish, fire, fireBundle, logWarn, timers, saved, save, drain, sync }
+      return { manager, publish, fire, fireBundle, logWarn, timers, saved, save, drain, sync, lock: (key: string | null) => { lockedKey = key } }
     }
 
     it('sends the first step at once and the rest later, holding only the defaults it has sent', () => {
@@ -886,6 +888,26 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
       manager.handleUiFrame({ v: 1, type: 'osc.padAction', name: 'live', version: 'run1-2', widget: 'mb', action: 'apply' }, 'c1')
       expect(fireBundle).not.toHaveBeenCalled()
       expect(publish.mock.calls.map(([frame]) => frame)).toContainEqual(expect.objectContaining({ type: 'notice', code: 'pad-action-rejected' }))
+    })
+
+    it('sends the pending key list before the trigger of an action without sendValues (PR #196 review)', () => {
+      const one = { id: 'one', label: '', scope: 'row', address: 'apply', args: [{ type: 'T' }] }
+      const { manager, fire, save } = setupPaced()
+      save(many(0, [one]))
+      save(many(40, [one]))
+      save(many(41, [one]))
+      fire.mockClear()
+      manager.handleUiFrame({ v: 1, type: 'osc.padAction', name: 'live', version: 'run1-3', widget: 'mb', action: 'one', key: 'k40' }, 'c1')
+      expect(fire.mock.calls.map(([address]) => address)).toEqual(['/mb/keys', '/mb/k40/apply'])
+    })
+
+    it('still sends and holds a default queued before its row was locked (PR #196 review)', () => {
+      const { save, drain, saved, lock } = setupPaced()
+      save(many(0))
+      save(many(40))
+      lock('k39')
+      drain()
+      expect(saved.get('live')?.rows.filter(row => row.key === 'k39')).toHaveLength(2)
     })
 
     it('stops sending on stop, and the unsent defaults are not held', () => {

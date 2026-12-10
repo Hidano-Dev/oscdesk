@@ -164,7 +164,7 @@ export function createPadManager(deps: {
   // SYNC_MESSAGES_PER_STEP 件ずつ SYNC_STEP_MS おきに送る。保存のたびに別の列を作ると、並行して走って全体では間引きにならない。
   // 同じパッドの保存し直しは重複を除いて足し(送っていない初めの値を捨てない)、別のパッドへの切り替え・取り込みでは捨てる
   // (取り込みは送らない。D-176)。キーは l:<表> と c:<表>/<行>/<欄>。並びは足した順(行の一覧が先)
-  type PendingRowChange = { kind: 'list'; table: string } | { kind: 'cell'; widget: string; key: string; column: string; clientId: ClientId }
+  type PendingRowChange = { kind: 'list'; table: string } | { kind: 'cell'; widget: string; key: string; column: string }
   const pending = new Map<string, PendingRowChange>()
   let pumpTimer = false
   let stopped = false
@@ -203,9 +203,10 @@ export function createPadManager(deps: {
   const materializeDefault = (item: Extract<PendingRowChange, { kind: 'cell' }>, warn = true) => {
     const column = pendingColumn(item)
     if (column?.default === undefined) return null
-    const locked = lockRejection([{ widget: item.widget, key: item.key }], item.clientId, undefined)
+    // ロックは保存したときに確かめてある(enqueue)。送る時点では確かめない: 後からロックした人が操作した値は hasCell で送らず、
+    // 確かめると同期へ先に載せた初めの値が、通常の送信で捨てられて同期先にだけ残る(PR #196 のレビュー)
     const result = values.setCell(item.widget, item.key, item.column, column.default)
-    const refused = locked ?? (!result.ok ? result.reason : isInternalAddress(result.address) ? `internal-address: ${result.address}` : null)
+    const refused = !result.ok ? result.reason : isInternalAddress(result.address) ? `internal-address: ${result.address}` : null
     if (refused !== null || !result.ok) {
       if (warn) logWarn('(WARN, BRIDGE)', `Default of ${item.widget}[${item.key}].${item.column} not sent: ${refused ?? ''}`)
       return null
@@ -329,7 +330,7 @@ export function createPadManager(deps: {
           capped = true
           break
         }
-        pending.set(id, { kind: 'cell', widget, key, column: column.id, clientId })
+        pending.set(id, { kind: 'cell', widget, key, column: column.id })
         room -= 1
       }
     }
@@ -607,6 +608,8 @@ export function createPadManager(deps: {
             reject(clientId, 'pad-action-rejected', `stale-pad: ${frame.name}@${frame.version}`)
             return true
           }
+          // 送信待ちにその表の行の一覧があれば先に送る(新しい行へのトリガが、行を知らせる一覧を追い越さないように。PR #196 のレビュー)
+          flushPendingKeyList(frame.widget)
           const planned = values.actionMessages(frame.widget, frame.action, frame.key, deps.namespaceAddresses)
           if (!planned.ok) {
             reject(clientId, 'pad-action-rejected', planned.reason)
