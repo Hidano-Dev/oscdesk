@@ -331,6 +331,7 @@ export async function startBridgeServer(options: {
       lockedBy: (refs, clientId, holder) => activeLocks.blockingOwner(refs, clientId, holder)?.label ?? null,
       // ターゲットが持つ行の表の全行のアクションは、SPA が表に出す行(名前空間から拾った行を含む)へ届ける(HID-500)
       namespaceAddresses: () => oscQuery?.paletteAddresses() ?? [],
+      targetPalette: (address) => oscQuery?.paletteItemsAt(address) ?? [],
       publish: (frame: DownstreamFrame, target) => target === undefined ? hub?.broadcast(frame) : hub?.sendTo(target, frame),
       logInfo: options.logInfo,
       logWarn: options.logWarn,
