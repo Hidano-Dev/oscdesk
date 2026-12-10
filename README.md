@@ -84,3 +84,7 @@ corepack pnpm exec vitest run --config vitest.config.ts --project unit
 UI の pytest は `corepack pnpm test` から `scripts/run-python-tests.mjs` 経由で実行されます。
 
 Unity との契約と接続手順は `docs/UNITY_PROTOCOL.md`、UI との契約は `docs/BRIDGE_PROTOCOL.md`、定義の形式は `protocol/surface-definition.schema.json`、手動検証手順は `docs/VERIFICATION.md` を参照してください。
+
+## ライセンス
+
+[MIT License](LICENSE)。Unity 側の受け口 `com.hidano.oscdesk`(oscdesk-unity)も同じ MIT です。
