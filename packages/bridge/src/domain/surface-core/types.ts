@@ -159,6 +159,16 @@ export interface SurfaceCore {
    */
   firePad(address: string, args: readonly OscArg[], origin?: 'pad' | 'ui'): { ok: true } | { ok: false; reason: string }
   /**
+   * パッドの表の sendValues のアクション(HID-557)を全宛先へ並びのまま送る。1 データグラムに収まれば 1 つの bundle、
+   * 収まらない宛先へは順に 1 つずつ送る。予約アドレスを含めば何も送らずに理由を返す
+   */
+  firePadBundle(messages: readonly { address: string; args: readonly OscArg[] }[], origin?: 'pad' | 'ui'): { ok: true } | { ok: false; reason: string }
+  /**
+   * パッドの保存で変わった行の一覧と足した行の初めの値(HID-557)を、同期と同じ間隔で区切って全宛先へ送る。1 段目は呼び出しの中で送る。
+   * items は送る直前に今の値を取り直す関数(null は送らない)
+   */
+  firePadPaced(items: readonly (() => { address: string; args: readonly OscArg[] } | null)[], origin?: 'pad' | 'ui'): void
+  /**
    * 同期の送り先を選ぶ(D-169)。target は宛先名(省くと全宛先)、host はブロードキャストの宛先の中の 1 台(pong を返したホスト)。
    * 今の宛先に無いものは選ばない(任意のアドレスへは送らない)
    */

@@ -1,4 +1,4 @@
-import { isInternalAddress, SYS, type OscArg, type SyncReason } from '@oscdesk/shared'
+import { isInternalAddress, OSC_BATCH, SYS, type OscArg, type SyncReason } from '@oscdesk/shared'
 
 import type { SentEvent } from '../sent-log'
 import { MAX_SYNC_RESEND_STEPS, SYNC_MESSAGES_PER_STEP, SYNC_STEP_MS, type Core } from './context'
@@ -15,6 +15,8 @@ export interface OutboundPart {
   rejectBatch(clientId: ClientId, detail: string): void
   sendBatch(messages: { address: string; args: OscArg[] }[], clientId: ClientId, holder: string | undefined): void
   firePad(address: string, args: readonly OscArg[], origin?: 'pad' | 'ui'): { ok: true } | { ok: false; reason: string }
+  firePadBundle(messages: readonly { address: string; args: readonly OscArg[] }[], origin?: 'pad' | 'ui'): { ok: true } | { ok: false; reason: string }
+  firePadPaced(items: readonly (() => { address: string; args: readonly OscArg[] } | null)[], origin?: 'pad' | 'ui'): void
   sendSync(to: SyncTarget, reason: SyncReason, current: () => readonly { address: string; args: readonly OscArg[] }[] | null, onComplete?: () => void): void
 }
 
@@ -94,6 +96,68 @@ export function outboundPart(core: Core): OutboundPart {
     // パッドの値の部品の保持値は pad-manager が持つ(D-169)
     sendToAllTargets(origin, address, ...args)
     return { ok: true }
+  }
+
+  /**
+   * パッドの表の sendValues のアクション(HID-557)。値とトリガを 1 データグラムで届け、値を取りこぼしたままトリガが効く
+   * 隙を無くす(D-073・D-074 の 1 bundle と同じ考え)。1 データグラムに収まらない・bundle を送れない宛先へは、並びを保って
+   * 1 つずつ送る(値 → 決まった値の順は守る)。まとめ送りの件数の上限(512 件。D-050)を超える並びは送らずに断る(上限を超える件数の
+   * bundle は受け口が丸ごと捨て、1 つずつ同期的に撒くと受け側のバッファがあふれる)。予約アドレスは 1 つでも含めば何も送らない(firePad と同じ)
+   */
+  const firePadBundle = (messages: readonly { address: string; args: readonly OscArg[] }[], origin: 'pad' | 'ui' = 'pad'): { ok: true } | { ok: false; reason: string } => {
+    const internal = messages.find(message => isInternalAddress(message.address))
+    if (internal !== undefined) return { ok: false, reason: `internal-address: ${internal.address}` }
+    if (messages.length > OSC_BATCH.MAX_MESSAGES) return { ok: false, reason: `too-many-messages: ${String(messages.length)} (limit ${String(OSC_BATCH.MAX_MESSAGES)})` }
+    const sendEach = (to: readonly UnityRuntimeTarget[]) => {
+      for (const message of messages) sendLogged(origin, to, message.address, ...message.args)
+    }
+    if (messages.length < 2 || deps.sendBundleFn === undefined) {
+      sendEach(core.targets)
+      return { ok: true }
+    }
+    const bundled: UnityRuntimeTarget[] = []
+    const unbundled: UnityRuntimeTarget[] = []
+    for (const target of core.targets) {
+      const result = deps.sendBundleFn(target.host, target.sendPort, messages)
+      if (result.ok) bundled.push(target)
+      else unbundled.push(target)
+    }
+    if (bundled.length > 0) {
+      deps.onSent?.({ origin, targets: bundled.map(target => target.name), messages: messages.map(message => ({ address: message.address, args: [...message.args] })), batch: true })
+      for (const target of bundled) {
+        for (const message of messages) {
+          core.delivery.noteSent(target.name, message.address)
+          core.diagnostics?.recordOutgoing?.(message.address, message.args, target.host, target.sendPort)
+        }
+      }
+    }
+    if (unbundled.length > 0) sendEach(unbundled)
+    return { ok: true }
+  }
+
+  /**
+   * パッドの保存で変わった行の一覧と足した行の初めの値(HID-557)を、同期と同じく SYNC_MESSAGES_PER_STEP 件ずつ SYNC_STEP_MS おきに
+   * 全宛先へ送る。最大 1,000 行 × 16 欄を一度に撒くと受け側のソケットのバッファがあふれて値が落ちる(PR #191 のセキュリティレビュー)。
+   * 1 段目は呼び出しの中で送る(小さな表は今までどおりすぐ届く)。items は送る直前に今の値を取り直す関数で、null は送らない
+   * (途中で操作された値を始めの値で上書きしない・消した行へ送らない)。予約アドレスは送らない(firePad と同じ)
+   */
+  const firePadPaced = (items: readonly (() => { address: string; args: readonly OscArg[] } | null)[], origin: 'pad' | 'ui' = 'pad') => {
+    let index = 0
+    const step = () => {
+      if (core.stopped) return
+      const end = Math.min(index + SYNC_MESSAGES_PER_STEP, items.length)
+      for (; index < end; index += 1) {
+        const message = items[index]!()
+        if (message === null) continue
+        if (isInternalAddress(message.address)) {
+          logWarn('(WARN, BRIDGE)', `Not sending "${message.address}": reserved address.`)
+          continue
+        }
+        sendToAllTargets(origin, message.address, ...message.args)
+      }
+      if (index < items.length) setTimeoutFn(step, SYNC_STEP_MS)
+    }
+    step()
   }
 
   // 進行中の同期(送り先の host:port ごと)。新しい同期を始めたら、同じ送り先の古い同期の残りの段は送らない(続けて起動を
@@ -305,7 +369,7 @@ export function outboundPart(core: Core): OutboundPart {
     step(true)
   }
 
-  return { sendMessage, sendLogged, sendToAllTargets, rejectBatch, sendBatch, firePad, sendSync }
+  return { sendMessage, sendLogged, sendToAllTargets, rejectBatch, sendBatch, firePad, firePadBundle, firePadPaced, sendSync }
 }
 
 // 同期で送った引数と今の値が同じか。届く形(型タグと値)で比べる(i の 1 と T は別物。b はバイト列で比べる)

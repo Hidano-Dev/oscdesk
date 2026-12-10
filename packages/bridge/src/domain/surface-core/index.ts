@@ -111,6 +111,8 @@ export function createSurfaceCore(deps: SurfaceCoreDeps): SurfaceCore {
     currentTargets: core.currentTargets,
     primaryHosts: core.primaryHosts,
     firePad: core.firePad,
+    firePadBundle: core.firePadBundle,
+    firePadPaced: core.firePadPaced,
     syncTargets: core.syncTargets,
     answeringSyncTarget: core.answeringSyncTarget,
     sendSync: core.sendSync,
