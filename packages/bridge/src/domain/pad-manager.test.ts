@@ -644,9 +644,10 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
       { widget: 'mb', key: 'b', column: 'host', address: '/mb/b/host', value: '127.0.0.1' },
       { widget: 'mb', key: 'b', column: 'port', address: '/mb/b/port', value: 7000 },
     ])
-    // 画面へ配る全量の保持値にも初めの値が載る
-    const full = publish.mock.calls.map(([frame]) => frame).find(frame => frame.type === 'osc.padValues')
-    expect(full).toMatchObject({ full: true, rows: [{ widget: 'mb', key: 'b', column: 'host', value: '127.0.0.1' }, { widget: 'mb', key: 'b', column: 'port', value: 7000 }] })
+    // 送れた初めの値は、新しい版の全量の後に差分として画面へ配る(HID-564)
+    const frames = publish.mock.calls.map(([frame]) => frame).filter(frame => frame.type === 'osc.padValues')
+    expect(frames.map(frame => (frame as { full: boolean }).full)).toEqual([true, false])
+    expect(frames[1]).toMatchObject({ rows: [{ widget: 'mb', key: 'b', column: 'host', value: '127.0.0.1' }, { widget: 'mb', key: 'b', column: 'port', value: 7000 }] })
   })
 
   it('sends only the key list when a row is removed or the rows are reordered, and nothing for a label change', () => {
@@ -715,32 +716,131 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
     expect(publish.mock.calls.map(([frame]) => frame.type)).toContain('notice')
   })
 
-  it('hands the row changes of a save to the paced sender, which reads the held value when it sends (PR #191 security review)', () => {
-    const publish = vi.fn<(frame: DownstreamFrame, target?: string) => void>()
-    const fire = vi.fn<FirePad>(() => ({ ok: true }))
-    const paced: (() => { address: string; args: readonly unknown[] } | null)[][] = []
-    const store = createNamedJsonStore({ dir, schema: PadDocumentStoredSchema, upgrade: upgradePadDocument, logInfo: vi.fn() })
-    const manager = createPadManager({
-      store, activeStore: createPadActiveFile({ dir, fs }), publish, fire, firePaced: items => { paced.push([...items]) },
-      logInfo: vi.fn(), logWarn: vi.fn(), epoch: 'run1',
+  describe('one paced queue per pad (HID-564)', () => {
+    const many = (count: number, actions: unknown[] = []) => {
+      const pad = tablePad(Array.from({ length: count }, (_, index) => `k${String(index)}`))
+      const table = pad.widgets[0]!
+      table.rows.max = 1000
+      if (actions.length > 0) table.actions = actions as typeof table.actions
+      return pad
+    }
+    function setupPaced() {
+      const publish = vi.fn<(frame: DownstreamFrame, target?: string) => void>()
+      const fire = vi.fn<FirePad>(() => ({ ok: true }))
+      const fireBundle = vi.fn<FirePadBundle>(() => ({ ok: true }))
+      const logWarn = vi.fn()
+      const timers: (() => void)[] = []
+      const saved = new Map<string, PersistedPadValues>()
+      const valuesStore = { load: (name: string) => saved.get(name) ?? null, save: (name: string, values: PersistedPadValues) => saved.set(name, values) }
+      const store = createNamedJsonStore({ dir, schema: PadDocumentStoredSchema, upgrade: upgradePadDocument, logInfo: vi.fn() })
+      const manager = createPadManager({
+        store, activeStore: createPadActiveFile({ dir, fs }), publish, fire, fireBundle, valuesStore, logInfo: vi.fn(), logWarn, epoch: 'run1',
+        setTimeoutFn: callback => { timers.push(callback) },
+      })
+      const save = (pad: unknown, name = 'live') => manager.handleUiFrame({ v: 1, type: 'osc.padSave', name, pad } as UpstreamFrame, 'c1')
+      const drain = () => {
+        while (timers.length > 0) timers.shift()!()
+      }
+      return { manager, publish, fire, fireBundle, logWarn, timers, saved, save, drain }
+    }
+
+    it('sends the first step at once and the rest later, holding only the defaults it has sent', () => {
+      const { fire, timers, saved, save, drain } = setupPaced()
+      save(many(0))
+      save(many(40))
+      // 一覧 1 件と初めの値 31 件
+      expect(fire).toHaveBeenCalledTimes(32)
+      expect(timers).toHaveLength(1)
+      expect(saved.get('live')?.rows).toHaveLength(31)
+      drain()
+      expect(fire).toHaveBeenCalledTimes(81)
+      expect(saved.get('live')?.rows).toHaveLength(80)
     })
-    const save = (pad: unknown, name = 'live') => manager.handleUiFrame({ v: 1, type: 'osc.padSave', name, pad } as UpstreamFrame, 'c1')
-    save(tablePad(['a']))
-    save(tablePad(['a', 'b']))
-    expect(fire).not.toHaveBeenCalled()
-    expect(paced).toHaveLength(1)
-    // 送る前に操作された値は、初めの値でなく今の値で送る
-    manager.handleUiFrame({ v: 1, type: 'osc.padSetCell', name: 'live', version: 'run1-2', widget: 'mb', key: 'b', column: 'port', value: 9000 } as UpstreamFrame, 'c1')
-    expect(paced[0]!.map(item => item())).toEqual([
-      { address: '/mb/keys', args: [{ type: 's', value: 'a' }, { type: 's', value: 'b' }] },
-      { address: '/mb/b/host', args: [{ type: 's', value: '127.0.0.1' }] },
-      { address: '/mb/b/port', args: [{ type: 'i', value: 9000 }] },
-    ])
-    // 消した行・別のパッドへは送らない
-    save(tablePad(['a']))
-    expect(paced[0]!.slice(1).map(item => item())).toEqual([null, null])
-    save(tablePad(['x']), 'other')
-    expect(paced[0]![0]!()).toBeNull()
+
+    it('keeps one queue across saves: no parallel sends, no default sent twice, unsent defaults kept', () => {
+      const { fire, timers, save, drain } = setupPaced()
+      save(many(0))
+      save(many(40))
+      save(many(41))
+      // 2 度目の保存は待ち行列に足すだけ(新しい列を作らない)
+      expect(timers).toHaveLength(1)
+      drain()
+      const addresses = fire.mock.calls.map(([address]) => address)
+      expect(addresses.filter(address => address === '/mb/keys')).toHaveLength(2)
+      const cells = addresses.filter(address => address !== '/mb/keys')
+      expect(cells).toHaveLength(82)
+      expect(new Set(cells).size).toBe(82)
+    })
+
+    it('sends the value operated before its turn as operated, not the default', () => {
+      const { manager, fire, save, drain } = setupPaced()
+      save(many(0))
+      save(many(40))
+      manager.handleUiFrame({ v: 1, type: 'osc.padSetCell', name: 'live', version: 'run1-2', widget: 'mb', key: 'k39', column: 'port', value: 9000 } as UpstreamFrame, 'c1')
+      drain()
+      expect(fire.mock.calls.filter(([address]) => address === '/mb/k39/port').map(([, args]) => args)).toEqual([[{ type: 'i', value: 9000 }]])
+    })
+
+    it('drops the queue when a project is imported under the same name or another pad is adopted', () => {
+      const { manager, fire, save, drain } = setupPaced()
+      save(many(0))
+      save(many(40))
+      manager.importProject('live', PadDocumentStoredSchema.parse(many(40)) as never, { widgets: [], rows: [] })
+      fire.mockClear()
+      drain()
+      expect(fire).not.toHaveBeenCalled()
+      save(many(0), 'other')
+      save(many(40), 'other')
+      save(many(0), 'third')
+      fire.mockClear()
+      drain()
+      expect(fire).not.toHaveBeenCalled()
+    })
+
+    it('puts the unsent defaults of the row before the trigger of a sendValues action', () => {
+      const one = { id: 'one', label: '', scope: 'row', address: 'apply', args: [{ type: 'T' }], sendValues: true }
+      const { manager, fireBundle, saved, save, drain, fire } = setupPaced()
+      save(many(0, [one]))
+      save(many(40, [one]))
+      manager.handleUiFrame({ v: 1, type: 'osc.padAction', name: 'live', version: 'run1-2', widget: 'mb', action: 'one', key: 'k39' }, 'c1')
+      expect(fireBundle.mock.calls[0]![0]).toEqual([
+        { address: '/mb/keys', args: expect.any(Array) },
+        { address: '/mb/k39/host', args: [{ type: 's', value: '127.0.0.1' }] },
+        { address: '/mb/k39/port', args: [{ type: 'i', value: 7000 }] },
+        { address: '/mb/k39/apply', args: [{ type: 'T' }] },
+      ])
+      expect(saved.get('live')?.rows.filter(row => row.key === 'k39')).toHaveLength(2)
+      drain()
+      expect(fire.mock.calls.filter(([address]) => address.startsWith('/mb/k39/'))).toHaveLength(0)
+    })
+
+    it('stops sending on stop, and the unsent defaults are not held', () => {
+      const { manager, fire, saved, save, drain } = setupPaced()
+      save(many(0))
+      save(many(40))
+      manager.stop()
+      fire.mockClear()
+      drain()
+      expect(fire).not.toHaveBeenCalled()
+      expect(saved.get('live')?.rows).toHaveLength(31)
+    })
+
+    it('stops looking for defaults at the held value limit and warns once', () => {
+      const { logWarn, fire, save } = setupPaced()
+      const big = (count: number) => {
+        const columns = Array.from({ length: 16 }, (_, index) => ({ id: `c${String(index)}`, kind: 'text', label: '', address: `c${String(index)}`, type: 's', default: 'x' }))
+        const table = (id: string, row: number) => ({
+          id, kind: 'table', row, column: 0, columnSpan: 2, label: '', address: `/${id}`,
+          rows: { source: 'ui', keys: Array.from({ length: count }, (_, index) => ({ key: `k${String(index)}`, label: '' })), max: 1000, keysAddress: `/${id}/keys` },
+          columns,
+        })
+        return { format: 'oscdesk-pad', version: 2, rows: 2, columns: 2, widgets: [table('mb', 0), table('mc', 1)] }
+      }
+      save(big(0))
+      save(big(1000))
+      expect(logWarn.mock.calls.filter(([, message]) => String(message).includes('held value limit'))).toHaveLength(1)
+      expect(fire).toHaveBeenCalledTimes(32)
+    })
   })
 
   it('keeps an existing pad without defaults as it was: added rows get no values', () => {

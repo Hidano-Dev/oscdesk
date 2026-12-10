@@ -324,8 +324,6 @@ export interface PadValues {
   actionMessages(widgetId: string, actionId: string, key: string | undefined, namespace?: () => Iterable<string>): { ok: true; messages: { address: string; args: OscArg[] }[]; bundle: boolean; keyList: boolean } | { ok: false; reason: string }
   /** そのマスに保持値があるか(足した行の初めの値で、引き継いだ値を上書きしないため。HID-557) */
   hasCell(widgetId: string, key: string, columnId: string): boolean
-  /** そのマスの今の保持値を送るメッセージ。保持値が無い・その欄が今のパッドに無ければ null(保存の初めの値を間引いて送るため。HID-557) */
-  cellMessage(widgetId: string, key: string, columnId: string): { address: string; args: OscArg[] } | null
   /** 自動の再送と手動の同期で送るもの(「送り直す」の部品だけ。UI で管理する行の一覧を先に置く) */
   resendMessages(): { address: string; args: OscArg[] }[]
   /** 受けたエコーを部品の語彙に直し、保持値のある単位ごとに食い違うかを添える。当たる部品が無ければ空 */
@@ -597,14 +595,6 @@ export function createPadValues(): PadValues {
     },
 
     hasCell: (widgetId, key, columnId) => cells.has(cellId(widgetId, key, columnId)),
-
-    cellMessage(widgetId, key, columnId) {
-      const cell = cells.get(cellId(widgetId, key, columnId))
-      const column = tableOf(widgetId)?.columns.find(candidate => candidate.id === columnId)
-      if (cell === undefined || column === undefined) return null
-      const converted = columnArgs(column, cell.value)
-      return converted.ok ? { address: cell.address, args: converted.args } : null
-    },
 
     isLockable(widgetId, key) {
       if (key === undefined) return holderOf(widgetId) !== undefined
