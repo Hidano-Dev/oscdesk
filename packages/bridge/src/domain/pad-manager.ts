@@ -160,11 +160,6 @@ export function createPadManager(deps: {
     if (active !== null) deps.valuesStore?.save(active.name, values.snapshot())
   }
 
-  /**
-   * 同じパッドの採用し直しで UI で管理する行が変わったら、ターゲットへ知らせる(HID-557)。行の一覧が変わった表は keysAddress へ
-   * 今の一覧を 1 メッセージ送り(同期の合図は付けない。行を消したことを次の同期まで知らないままにしない)、足した行は初めの値
-   * (default)のある欄を保持値に入れて送る。送れた値だけを保持値に入れる(操作の値と同じ)。保持値が変わったかを返す
-   */
   // 保存で変わった行の一覧と足した行の初めの値の送信待ち(HID-557・HID-564)。採用中のパッドに 1 本だけ持ち、同期と同じく
   // SYNC_MESSAGES_PER_STEP 件ずつ SYNC_STEP_MS おきに送る。保存のたびに別の列を作ると、並行して走って全体では間引きにならない。
   // 同じパッドの保存し直しは重複を除いて足し(送っていない初めの値を捨てない)、別のパッドへの切り替え・取り込みでは捨てる
@@ -181,19 +176,40 @@ export function createPadManager(deps: {
    * 初めの値を外した欄・ほかのブラウザが操作中の行・予約アドレスは送らない。保持値に入れるのは送れたとき(commit)だけ
    * (送る前にブリッジを閉じたら、保持値には残らない。PR #191 のレビュー)
    */
-  const materializeDefault = (item: Extract<PendingRowChange, { kind: 'cell' }>) => {
+  // まだ送る意味のある送信待ちの初めの値か(行・欄・初めの値が今のパッドにあり、操作でまだ値を持っていない)。その欄を返す
+  const pendingColumn = (item: Extract<PendingRowChange, { kind: 'cell' }>) => {
     const table = active?.pad.widgets.find(candidate => candidate.id === item.widget)
     if (table?.kind !== 'table' || table.rows.source !== 'ui' || !table.rows.keys.some(row => row.key === item.key)) return null
     const column = table.columns.find(candidate => candidate.id === item.column)
     if (column?.default === undefined || values.hasCell(item.widget, item.key, item.column)) return null
+    return column
+  }
+
+  const materializeDefault = (item: Extract<PendingRowChange, { kind: 'cell' }>, warn = true) => {
+    const column = pendingColumn(item)
+    if (column?.default === undefined) return null
     const locked = lockRejection([{ widget: item.widget, key: item.key }], item.clientId, undefined)
     const result = values.setCell(item.widget, item.key, item.column, column.default)
     const refused = locked ?? (!result.ok ? result.reason : isInternalAddress(result.address) ? `internal-address: ${result.address}` : null)
     if (refused !== null || !result.ok) {
-      logWarn('(WARN, BRIDGE)', `Default of ${item.widget}[${item.key}].${item.column} not sent: ${refused ?? ''}`)
+      if (warn) logWarn('(WARN, BRIDGE)', `Default of ${item.widget}[${item.key}].${item.column} not sent: ${refused ?? ''}`)
       return null
     }
-    return result
+    return { result, resend: column.resend !== false }
+  }
+
+  /**
+   * 同期に加える、送信待ちの「送り直す」欄の初めの値(保持値にはまだ無い)。保存の直後の同期が送信待ちを残したまま end を送ると、
+   * 通常の送り先でない PC には残りが届かない(PR #196 のレビュー)。送信待ちからは外さない(通常の送り先へはそのまま送る)
+   */
+  const pendingSyncMessages = () => {
+    const messages: { address: string; args: OscArg[] }[] = []
+    for (const item of pending.values()) {
+      if (item.kind !== 'cell') continue
+      const taken = materializeDefault(item, false)
+      if (taken?.resend === true) messages.push({ address: taken.result.address, args: taken.result.args })
+    }
+    return messages
   }
 
   const publishCommitted = (committed: PadValueEntries) => {
@@ -222,7 +238,7 @@ export function createPadManager(deps: {
         sent += 1
         continue
       }
-      const result = materializeDefault(item)
+      const result = materializeDefault(item)?.result ?? null
       if (result === null) continue
       const fired = deps.fire(result.address, result.args, 'pad')
       sent += 1
@@ -250,10 +266,21 @@ export function createPadManager(deps: {
    */
   const announceRowChanges = (previous: PadDocument, pad: PadDocument, clientId: ClientId) => {
     const changes = uiRowChanges(previous, pad)
+    // 消した行・操作で値を持ったマスの送信待ちを先に外す(残すと、上限の残り枠を占めて新しい行の初めの値を捨てる。PR #196 のレビュー)
+    for (const [id, item] of pending) {
+      if (item.kind === 'cell' && pendingColumn(item) === null) pending.delete(id)
+    }
     for (const message of changes.keyLists) {
       // keysAddress は表をまたいで重ならない(パッドの検証)ので、アドレスで表を引ける
       const table = pad.widgets.find(candidate => candidate.kind === 'table' && candidate.rows.source === 'ui' && candidate.rows.keysAddress === message.address)
-      if (table !== undefined && !pending.has(`l:${table.id}`)) pending.set(`l:${table.id}`, { kind: 'list', table: table.id })
+      if (table === undefined) continue
+      // 新しい一覧は、その表の送信待ちの初めの値すべてより先に送る(行の根を変えた保存では、送信待ちのマスは新しいアドレスで
+      // 送られる。一覧より先に届くと、一覧を受けて行を用意するターゲットが値を落とす。PR #196 のレビュー)
+      const cells = [...pending].filter(([, item]) => item.kind === 'cell' && item.widget === table.id)
+      for (const [id] of cells) pending.delete(id)
+      pending.delete(`l:${table.id}`)
+      pending.set(`l:${table.id}`, { kind: 'list', table: table.id })
+      for (const [id, item] of cells) pending.set(id, item)
     }
     // 保持値の上限(MAX_HELD_CELLS)を超える初めの値は持てないので、そこで探すのをやめる(最大の文書では 200 万を超える欄を
     // 1 つずつ調べて警告を出し続け、イベントループを占有する。PR #191 のセキュリティレビュー)。警告はまとめて 1 件
@@ -297,10 +324,16 @@ export function createPadManager(deps: {
    */
   const takePendingDefaults = (tableId: string, key: string | undefined) => {
     const taken: { id: string; item: PendingRowChange; result: Extract<PadSetResult, { ok: true }> }[] = []
+    // 取り出す初めの値はまとめて確定するので、保持値の上限の残り枠をここで数える(1 つずつ確かめると、どれも同じ保持数で通って
+    // 上限を超え、保存したファイルが読めなくなる。PR #196 のレビュー)。枠を超えた分は送信待ちに残す
+    let room = MAX_HELD_CELLS - values.snapshot().rows.length
     for (const [id, item] of pending) {
+      if (room <= 0) break
       if (item.kind !== 'cell' || item.widget !== tableId || (key !== undefined && item.key !== key)) continue
-      const result = materializeDefault(item)
-      if (result !== null) taken.push({ id, item, result })
+      const result = materializeDefault(item)?.result ?? null
+      if (result === null) continue
+      taken.push({ id, item, result })
+      room -= 1
     }
     return taken
   }
@@ -367,7 +400,7 @@ export function createPadManager(deps: {
     // 同期の記録は残る(再起動後に一度だけ余分に送り直す側に倒す。値を欠いたまま残すより安全。打ち切りはこの起動の中ではやり直さない)
     const target = resendTargetKey(to)
     if (reason === 'boot') deps.resend?.syncStarted(target)
-    deps.sync(to, reason, () => active?.version === version ? values.resendMessages() : null, () => deps.resend?.syncFinished(target))
+    deps.sync(to, reason, () => active?.version === version ? [...values.resendMessages(), ...pendingSyncMessages()] : null, () => deps.resend?.syncFinished(target))
     return messages.length
   }
 

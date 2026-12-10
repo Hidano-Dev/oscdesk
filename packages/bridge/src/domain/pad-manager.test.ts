@@ -730,18 +730,20 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
       const fireBundle = vi.fn<FirePadBundle>(() => ({ ok: true }))
       const logWarn = vi.fn()
       const timers: (() => void)[] = []
+      const sync = vi.fn()
       const saved = new Map<string, PersistedPadValues>()
       const valuesStore = { load: (name: string) => saved.get(name) ?? null, save: (name: string, values: PersistedPadValues) => saved.set(name, values) }
       const store = createNamedJsonStore({ dir, schema: PadDocumentStoredSchema, upgrade: upgradePadDocument, logInfo: vi.fn() })
       const manager = createPadManager({
         store, activeStore: createPadActiveFile({ dir, fs }), publish, fire, fireBundle, valuesStore, logInfo: vi.fn(), logWarn, epoch: 'run1',
         setTimeoutFn: callback => { timers.push(callback) },
+        sync, syncTargets: () => ({ ok: true, targets: [{ name: 'other-pc', host: '10.0.0.9', port: 9000 }] }),
       })
       const save = (pad: unknown, name = 'live') => manager.handleUiFrame({ v: 1, type: 'osc.padSave', name, pad } as UpstreamFrame, 'c1')
       const drain = () => {
         while (timers.length > 0) timers.shift()!()
       }
-      return { manager, publish, fire, fireBundle, logWarn, timers, saved, save, drain }
+      return { manager, publish, fire, fireBundle, logWarn, timers, saved, save, drain, sync }
     }
 
     it('sends the first step at once and the rest later, holding only the defaults it has sent', () => {
@@ -812,6 +814,47 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
       expect(saved.get('live')?.rows.filter(row => row.key === 'k39')).toHaveLength(2)
       drain()
       expect(fire.mock.calls.filter(([address]) => address.startsWith('/mb/k39/'))).toHaveLength(0)
+    })
+
+    it('includes the unsent resend defaults in a sync started while the queue is still sending (PR #196 review)', () => {
+      const { manager, save, sync } = setupPaced()
+      save(many(0))
+      save(many(40))
+      manager.handleUiFrame({ v: 1, type: 'osc.padSync', target: 'other-pc' }, 'c1')
+      const current = sync.mock.calls[0]![2] as () => { address: string }[]
+      const addresses = current().map(message => message.address)
+      // host は「送り直す」、port は外した欄。送信待ちを含めて 40 行の host がそろう
+      expect(addresses.filter(address => address.endsWith('/host'))).toHaveLength(40)
+      expect(addresses.filter(address => address.endsWith('/port'))).toHaveLength(0)
+    })
+
+    it('sends the new key list before the pending defaults it reroutes when the table root moves (PR #196 review)', () => {
+      const { fire, save, drain } = setupPaced()
+      save(many(0))
+      save(many(40))
+      const moved = many(40)
+      moved.widgets[0]!.address = '/new'
+      moved.widgets[0]!.rows.keysAddress = '/new/keys'
+      fire.mockClear()
+      save(moved)
+      drain()
+      const addresses = fire.mock.calls.map(([address]) => address)
+      expect(addresses[0]).toBe('/new/keys')
+      expect(addresses.slice(1).every(address => address.startsWith('/new/k'))).toBe(true)
+    })
+
+    it('drops pending defaults of removed rows before counting the room left (PR #196 review)', () => {
+      const { fire, save, drain } = setupPaced()
+      save(many(0))
+      save(many(40))
+      // 送り終える前に 40 行を消し、別のキーの 40 行に置き換える
+      const replaced = tablePad(Array.from({ length: 40 }, (_, index) => `n${String(index)}`))
+      replaced.widgets[0]!.rows.max = 1000
+      fire.mockClear()
+      save(replaced)
+      drain()
+      expect(fire.mock.calls.filter(([address]) => /^\/mb\/k\d/.test(address))).toHaveLength(0)
+      expect(fire.mock.calls.filter(([address]) => /^\/mb\/n\d/.test(address))).toHaveLength(80)
     })
 
     it('stops sending on stop, and the unsent defaults are not held', () => {
