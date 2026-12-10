@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   DiagnosticsSnapshotSchema,
+  OSC_BATCH,
   OSCDESK,
   SYS,
   type DownstreamFrame,
@@ -548,6 +549,15 @@ describe('OSC pad presses (D-080)', () => {
       ['127.0.0.1', 9000, '/mb/a/host', { type: 's', value: '127.0.0.1' }],
       ['127.0.0.1', 9000, '/mb/a/apply', { type: 'T' }],
     ])
+  })
+
+  it('sends one message at a time when the action has more messages than a bundle may carry (HID-557)', () => {
+    const sendBundleFn = vi.fn().mockReturnValue({ ok: true, bytes: 64, messageCount: 2 })
+    const { core, sendFn } = makeCore({ sendBundleFn, logInfo: vi.fn() })
+    const many = Array.from({ length: OSC_BATCH.MAX_MESSAGES + 1 }, (_, index) => ({ address: `/mb/k${String(index)}/on`, args: [{ type: 'T' as const }] }))
+    expect(core.firePadBundle(many)).toEqual({ ok: true })
+    expect(sendBundleFn).not.toHaveBeenCalled()
+    expect(sendFn).toHaveBeenCalledTimes(many.length)
   })
 
   it('refuses a bundle with a reserved address without sending any of it (HID-557)', () => {

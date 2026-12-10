@@ -166,7 +166,8 @@ export function createPadManager(deps: {
       const table = pad.widgets.find(candidate => candidate.id === widget)
       if (table?.kind !== 'table') continue
       for (const column of table.columns) {
-        if (column.default === undefined) continue
+        // ターゲットが持つ行から UI で管理する行に変えた表などで、引き継いだ値は初めの値で上書きしない
+        if (column.default === undefined || values.hasCell(widget, key, column.id)) continue
         const result = values.setCell(widget, key, column.id, column.default)
         const sent = result.ok ? deps.fire(result.address, result.args, 'pad') : result
         if (!sent.ok) {

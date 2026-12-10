@@ -72,18 +72,22 @@ export function applyPadDocumentEdit(draft: unknown, edit: PadDocumentEdit): Pad
     if (error instanceof PadEditError) return { ok: false, detail: error.message }
     throw error
   }
-  return validate(withoutStaleDefaults(candidate))
+  return validate(withoutStaleDefaults(base.data, candidate))
 }
 
 /**
  * 欄の型・値域・候補を変えて合わなくなった初めの値(HID-557)を外す。外さないと、型を i から f に変える・範囲を狭めるだけの
- * 編集が「パッドとして不正」で断られ、初めの値を消す手段の無い画面では編集が進まない
+ * 編集が「パッドとして不正」で断られ、初めの値を消す手段の無い画面では編集が進まない。外すのは編集の前から同じ表・同じ欄に
+ * 同じ値であったものだけ(設定の貼り付けで持ち込んだ合わない初めの値は、黙って消さずに検証で断る)
  */
-function withoutStaleDefaults(pad: PadDocument): PadDocument {
+function withoutStaleDefaults(before: PadDocument, pad: PadDocument): PadDocument {
   for (const widget of pad.widgets) {
     if (widget.kind !== 'table') continue
+    const previous = before.widgets.find(candidate => candidate.id === widget.id)
     for (const column of widget.columns) {
-      if (column.default !== undefined && padColumnDefaultProblem(column) !== null) delete column.default
+      if (column.default === undefined || padColumnDefaultProblem(column) === null) continue
+      const earlier = previous?.kind === 'table' ? previous.columns.find(candidate => candidate.id === column.id) : undefined
+      if (earlier !== undefined && earlier.default === column.default) delete column.default
     }
   }
   return pad

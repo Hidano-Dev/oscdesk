@@ -663,6 +663,21 @@ describe('UI-managed rows reach the target when a pad is saved, and sendValues a
     expect(fire).not.toHaveBeenCalled()
   })
 
+  it('does not overwrite a value kept from target-owned rows with the default when the table switches to UI-managed rows', () => {
+    const { manager, fire, save, saved } = setupRows()
+    const targetPad = tablePad([])
+    targetPad.widgets[0]!.rows = { source: 'target' } as never
+    save(targetPad)
+    manager.handleUiFrame({ v: 1, type: 'osc.padSetCell', name: 'live', version: 'run1-1', widget: 'mb', key: 'a', column: 'port', value: 9000 } as UpstreamFrame, 'c1')
+    fire.mockClear()
+    save(tablePad(['a']))
+    expect(sentTo(fire)).toEqual([
+      ['/mb/keys', [{ type: 's', value: 'a' }]],
+      ['/mb/a/host', [{ type: 's', value: '127.0.0.1' }]],
+    ])
+    expect(saved.get('live')?.rows.find(row => row.column === 'port')?.value).toBe(9000)
+  })
+
   it('keeps an existing pad without defaults as it was: added rows get no values', () => {
     const { fire, save, saved } = setupRows()
     const plain = (keys: string[]) => {

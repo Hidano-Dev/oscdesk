@@ -92,7 +92,8 @@ export function uiRowChanges(previous: PadDocument, next: PadDocument): { keyLis
   for (const table of next.widgets) {
     if (table.kind !== 'table' || table.rows.source !== 'ui') continue
     const before = previous.widgets.find(widget => widget.id === table.id)
-    const beforeRows = before?.kind === 'table' && before.rows.source === 'ui' ? before.rows : null
+    // 行の根のアドレスを変えた表は、保持値がアドレスごと落ちるので(adopt)、新しい表として行の一覧と初めの値を送り直す
+    const beforeRows = before?.kind === 'table' && before.rows.source === 'ui' && before.address === table.address ? before.rows : null
     const keys = table.rows.keys.map(row => row.key)
     const message = keyListMessage(table)
     if (message !== null) {
@@ -320,6 +321,8 @@ export interface PadValues {
    * 保持値を置き、bundle を true にする(1 データグラムで送る。HID-557)
    */
   actionMessages(widgetId: string, actionId: string, key: string | undefined, namespace?: () => Iterable<string>): { ok: true; messages: { address: string; args: OscArg[] }[]; bundle: boolean } | { ok: false; reason: string }
+  /** そのマスに保持値があるか(足した行の初めの値で、引き継いだ値を上書きしないため。HID-557) */
+  hasCell(widgetId: string, key: string, columnId: string): boolean
   /** 自動の再送と手動の同期で送るもの(「送り直す」の部品だけ。UI で管理する行の一覧を先に置く) */
   resendMessages(): { address: string; args: OscArg[] }[]
   /** 受けたエコーを部品の語彙に直し、保持値のある単位ごとに食い違うかを添える。当たる部品が無ければ空 */
@@ -585,6 +588,8 @@ export function createPadValues(): PadValues {
     snapshot() {
       return { widgets: [...held.values()].map(entry => ({ ...entry })), rows: [...cells.values()].map(cell => ({ ...cell })) }
     },
+
+    hasCell: (widgetId, key, columnId) => cells.has(cellId(widgetId, key, columnId)),
 
     isLockable(widgetId, key) {
       if (key === undefined) return holderOf(widgetId) !== undefined

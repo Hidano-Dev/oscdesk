@@ -304,6 +304,11 @@ describe('UI-managed rows and values sent with a table action (HID-557)', () => 
     expect(uiRowChanges(withRows(['m01', 'm02']), relabeled)).toEqual({ keyLists: [], added: [] })
   })
 
+  it('treats every row of a table whose root address changed as added (its held values were dropped)', () => {
+    const moved = pad([{ ...TABLE, address: '/member2', rows: { ...TABLE.rows, keys: [{ key: 'm01', label: 'm01' }] } }])
+    expect(uiRowChanges(withRows(['m01']), moved)).toEqual({ keyLists: [keyList('m01')], added: [{ widget: 'members', key: 'm01' }] })
+  })
+
   it('sends a new table list only when it has rows, and never for target-owned rows', () => {
     const empty = pad([])
     expect(uiRowChanges(empty, withRows(['m01']))).toEqual({ keyLists: [keyList('m01')], added: [{ widget: 'members', key: 'm01' }] })
