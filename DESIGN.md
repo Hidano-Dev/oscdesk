@@ -931,7 +931,7 @@
 - **理由**: OSC の流量(2 秒ごとの ping とエコー、まとめ送り)では、アロケーションや非同期 API(.NET 8 の `ReceiveFromAsync(Memory<byte>)` など。Unity 6000.0 の Mono / IL2CPP では利点が得られない)より、依存の除去とソケットの設定を自分で持つことの方が効く。受信と送信を 1 本のソケットにすると送信元ポートが待受ポートと同じになり、ブリッジの OSC ネイティブ UI の中継(`osc-ui-router`)が Unity を「host + sendPort」で確定できる(同じ PC に Unity と OSC ネイティブ UI を置いたときの取り違えも起きない)
 - **既知の限界**: IPv4 だけで待ち受ける(ブリッジも IPv4)。返信先のホスト名は有効化のときに 1 回だけ引く(DNS が変わったら無効化と有効化をやり直す)。IL2CPP ビルドでの受信・送信と `SIO_UDP_CONNRESET` は手動検証(`docs/VERIFICATION.md` の HID-353)で確かめる。D-055 の「送信元ポートは `uOscClient` のもの」は、この判断から待受ポートになる
 
-### D-096: 受け口を UPM パッケージ `com.hidano.oscdesk` にし、`OscSurface` の埋め込みパッケージとして持って npmjs から配る (一部 → D-136)
+### D-096: 受け口を UPM パッケージ `com.hidano.oscdesk` にし、`OscSurface` の埋め込みパッケージとして持って npmjs から配る (一部 → D-136・D-180)
 
 - **背景**: 受け口は `OscSurface/Assets/OscReceiver/` の素のフォルダで、利用側(フォーク a8-oscdesk のホスト)は `.cs` と `.asmdef` を手で写して内蔵し、upstream の更新のたびに写し直していた。VP 以外の案件でも使いたい。D-095 で外部依存が無くなったので、利用側にスコープ付きレジストリを 1 つ足させるだけで配れる(HID-354)
 - **判断(置き場と名前)**: 本体を `OscSurface/Packages/com.hidano.oscdesk/`(埋め込みパッケージ)へ `git mv` で移し、`OscSurface` はそれを使う検証用のプロジェクトにする。名前は `com.hidano.oscdesk`(作者の他の Unity パッケージと同じ npmjs の `com.hidano` スコープ。`OscSurface` の manifest に既にある)、`unity` は `6000.0`、版は 1.0.0 から。表示名は `OscDesk Receiver`
@@ -1868,3 +1868,14 @@
 - **限界**: 複数のターゲットが同じアドレスに違う VALS を出すと和集合になり、あるターゲットには無い候補も送る(受け手が断るかは受け手次第)。VALS のラベル(表示名)は OSCQuery に無いので、足した候補は値をそのまま出す。固定の候補のラベルはそのまま。表の UI で管理する行の欄は、行のキーごとのマスのアドレスの VALS を読む(行ごとに違う候補を出せる)。組み合わせの型の引数で固定の候補が空の選択は、値がまだ無く VALS も無い間(起動直後・ターゲットが落ちている間)、ほかの引数の操作も `not-an-option` で断られる(組み合わせは全引数を 1 メッセージで送るので、選べる値が無いと送れない)
 - **テスト**: shared の `pad-target-options.test.ts`(和集合・引数の位置・型の絞り込み・上限)と `protocol/pad-document-samples.json`(`accept-select-options-from-target`)、ブリッジの `pad-values.test.ts`(今の VALS で通す・断る・VALS の変化に追従・組み合わせと表のマス・採用と再送とエコーでは所属を問わない)と `pad-document-editor.test.ts`(`setOptionsFromTarget`)、SPA の `pad.dom.test.tsx`(画面の候補が `osc.queryTargets` に追従して送れる)、E2E の `oscquery.e2e.test.ts`(PATH_CHANGED で増えた候補を送れる)
 
+
+## 2026-12-10 ライセンス
+
+### D-180: oscdesk と受け口のパッケージ `com.hidano.oscdesk`(oscdesk-unity)を MIT ライセンスにする(HID-562)
+
+- **背景**: oscdesk と oscdesk-unity はどちらも GitHub で公開しているが、ライセンスが無かった。ライセンスが無いと、第三者は使うことも改変することもできない。D-096 は受け口のパッケージのライセンスを「公開の前に所有者が決める」既知の限界として残していた
+- **判断**: 両方のリポジトリを MIT にする(Copyright (c) 2026 Hidano)。oscdesk はリポジトリ直下の `LICENSE` と各 `package.json` の `"license": "MIT"`、oscdesk-unity はリポジトリ直下の `LICENSE` とパッケージの `LICENSE.md`・`package.json` の `"license"`。受け口のパッケージはブリッジ側の oscdesk と同じライセンスに揃える。npmjs への公開(HID-361)は、作り直し(HID-483)で契約が固まってから行う(最初の版は 1.0.0)
+- **理由**: 所有者の他の `com.hidano.*` パッケージと同じで、最も緩い。ブリッジと受け口を同じライセンスにすれば、フォークが両方を組み合わせて使うときに条件を分けて考えなくてよい
+- **退けた案**: (a) Apache-2.0 — 特許の許諾が明示されるが、この規模の道具では MIT との差が小さく、他の `com.hidano.*` と揃わない。(b) 公開の時まで決めない — 公開のリポジトリにライセンスが無い状態が続く
+- **覆したもの**: D-096 の既知の限界「リポジトリにライセンスが無いため、パッケージにも `LICENSE.md` と `license` が無い」
+- **テスト**: この判断自体は文書だけ(`corepack pnpm test:guards`)
