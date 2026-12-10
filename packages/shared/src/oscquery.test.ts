@@ -196,6 +196,45 @@ describe('buildPalette', () => {
     ])
   })
 
+  it('keeps only the first writable node of a repeated FULL_PATH (HID-563)', () => {
+    // 細工したホストが同じアドレスを何千も返しても、1 アドレスの項目は 1 つにまとまる(選択の候補を引く処理が項目数に比例しない)
+    const repeated = Object.fromEntries(Array.from({ length: 2_000 }, (_, index) => [`n${String(index)}`, {
+      FULL_PATH: '/dup', TYPE: 'i', ACCESS: 3, RANGE: { VALS: [index, index + 1, index + 2] },
+    }]))
+    const parsed = parseOscQueryNamespace({
+      CONTENTS: {
+        // 読むだけのノードは書ける項目の席を取らない
+        ro: { FULL_PATH: '/dup', TYPE: 's', ACCESS: 1 },
+        ...repeated,
+        other: { TYPE: 'f', ACCESS: 3 },
+        bad1: { FULL_PATH: '/bad name', TYPE: 'f', ACCESS: 3 },
+        bad2: { FULL_PATH: '/bad name', TYPE: 'f', ACCESS: 3 },
+      },
+    })
+    if (!parsed.ok) throw new Error('parse failed')
+    const palette = buildPalette(parsed.methods)
+    expect(palette.items.map(item => [item.address, item.type, item.range])).toEqual([
+      ['/dup', 'i', [{ min: null, max: null, vals: [0, 1, 2] }]],
+      ['/other', 'f', []],
+    ])
+    expect(palette.unsupported).toEqual([{ address: '/bad name', type: 'f', reason: 'invalid-address' }])
+    expect(palette.dropped).toBe(0)
+  })
+
+  it('does not let an unsupported node hide a later supported node at the same address (HID-563)', () => {
+    const parsed = parseOscQueryNamespace({
+      CONTENTS: {
+        gain: { TYPE: 'h', ACCESS: 3 },
+        again: { FULL_PATH: '/gain', TYPE: 'f', ACCESS: 3 },
+        more: { FULL_PATH: '/gain', TYPE: 'h', ACCESS: 3 },
+      },
+    })
+    if (!parsed.ok) throw new Error('parse failed')
+    const palette = buildPalette(parsed.methods)
+    expect(palette.items.map(item => [item.address, item.type])).toEqual([['/gain', 'f']])
+    expect(palette.unsupported).toEqual([{ address: '/gain', type: 'h', reason: 'unsupported-type' }])
+  })
+
   it('rejects addresses with OSC pattern characters or non-ASCII', () => {
     expect(isPaletteAddress('/a/b_1')).toBe(true)
     for (const address of ['/a*', '/a b', '/日本', '/a//b', '/a/', 'a']) expect(isPaletteAddress(address)).toBe(false)
