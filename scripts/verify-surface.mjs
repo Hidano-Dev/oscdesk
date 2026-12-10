@@ -24,6 +24,14 @@ const ACTIVE_FILE_NAME = '.active.json'
 const ACTIVE_FORMAT = 'oscdesk-pad-active'
 // 保管先の既定(packages/bridge の app/bridge-server と同じ。surfaces.padsDir を省くと <surfaces.dir>/pads)
 const DEFAULT_PADS_DIR_NAME = 'pads'
+// -Reset の退避は、ブリッジの退避(packages/bridge の adapters/named-json-store)と同じ置き場所・名前の形
+// (`<名前>.<YYYYMMDDTHHMMSSmmmZ>[-<番号>].json`)・並べ方・名前ごとの上限にする。形が違うとブリッジが自分の退避として
+// 数えず、上限で消えないまま溜まり、時計が戻った後の並べ方(D-186)にも入らない(HID-572)
+const BACKUP_DIR_NAME = '.backups'
+const BACKUPS_PER_NAME = 20
+const MAX_BACKUP_SEQUENCE = 999
+const BACKUP_STAMP = /^\d{8}T\d{9}Z$/
+const BACKUP_FILE_STAMP = /^(\d{8}T\d{9}Z)(?:-(\d+))?\.json$/
 
 function findSample(caseName) {
   const { cases } = JSON.parse(fs.readFileSync(SAMPLES_PATH, 'utf8'))
@@ -53,7 +61,7 @@ function parseSecondary(spec) {
  * 既存のパッドは -reset が無い限り上書きしない(検証の途中でパッドを画面で変えてから起動し直す手順があるため)。
  */
 export function prepareVerification(options) {
-  const { root = repositoryRoot, base, out, sample, name, reset = false, secondary = [] } = options
+  const { root = repositoryRoot, base, out, sample, name, reset = false, secondary = [], now = Date.now } = options
   const basePath = path.resolve(root, base ?? path.join('config', 'oscdesk.config.json'))
   const config = JSON.parse(fs.readFileSync(basePath, 'utf8'))
   const messages = []
@@ -76,7 +84,7 @@ export function prepareVerification(options) {
       messages.push(`既存の ${path.relative(root, padPath)} を使います(見本から作り直すには -Reset)`)
     } else {
       if (fs.existsSync(padPath)) {
-        const backupPath = backupPad(root, padsDir, padName, padPath)
+        const backupPath = backupPad(path.resolve(root, padsDir, BACKUP_DIR_NAME), padName, padPath, now)
         messages.push(`既存のパッドを ${path.relative(root, backupPath)} へ退避しました`)
       }
       writeJson(padPath, found.pad)
@@ -99,13 +107,66 @@ export function prepareVerification(options) {
   return { configPath: outPath, messages }
 }
 
-function backupPad(root, padsDir, padName, padPath) {
-  // 退避先は保管先の隠しフォルダ(先頭の . はパッドの名前の規則に合わないので一覧に混ざらない)
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const backupPath = path.resolve(root, padsDir, '.backups', `${padName}.${stamp}.json`)
-  fs.mkdirSync(path.dirname(backupPath), { recursive: true })
-  fs.copyFileSync(padPath, backupPath)
+// 退避先は保管先の隠しフォルダ(先頭の . はパッドの名前の規則に合わないので一覧に混ざらない)。
+// 名前の付け方と消し方はブリッジの named-json-store の backup と同じ規則の写し(.mjs からは TS を読めないため)。
+// 両者が食い違わないことは named-json-store.test.ts が、この関数の退避をブリッジに数えさせて確かめる
+function backupPad(backupDir, padName, padPath, now) {
+  fs.mkdirSync(backupDir, { recursive: true })
+  const mine = listBackups(backupDir, padName)
+  // 最も新しい退避より前の時刻(時計が戻った後)なら、その 1 ミリ秒後の時刻を付けて、書いた順に並べる(D-186)
+  const newest = mine.reduce((latest, entry) => (latest === undefined || entry.stamp > latest ? entry.stamp : latest), undefined)
+  const current = backupStamp(now())
+  const stamp = newest === undefined || current >= newest ? current : stampAfter(newest)
+  // 同じミリ秒の退避があれば最大の番号の次を付け、COPYFILE_EXCL で書いて先の退避を上書きしない(HID-569)
+  const existing = mine.filter((entry) => entry.stamp === stamp)
+  let sequence = existing.length === 0 ? 0 : Math.max(...existing.map((entry) => entry.sequence)) + 1
+  let backupPath
+  for (;;) {
+    if (sequence > MAX_BACKUP_SEQUENCE) {
+      throw new Error(`"${padName}" の退避の名前を決められません(日時 ${stamp} の退避が ${String(MAX_BACKUP_SEQUENCE)} 件あります。時計が止まっていませんか)`)
+    }
+    backupPath = path.join(backupDir, `${padName}.${stamp}${sequence === 0 ? '' : `-${String(sequence)}`}.json`)
+    try {
+      fs.copyFileSync(padPath, backupPath, fs.constants.COPYFILE_EXCL)
+      break
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+      sequence += 1
+    }
+  }
+  pruneBackups(backupDir, padName)
   return backupPath
+}
+
+function backupStamp(timestamp) {
+  return new Date(timestamp).toISOString().replace(/[-:]/g, '').replace('.', '')
+}
+
+// stamp の 1 ミリ秒後の日時。形から外れる・進まないときは同じ日時を返し、番号を足して後ろに並べる
+function stampAfter(stamp) {
+  const part = (start, end) => Number(stamp.slice(start, end))
+  const next = backupStamp(Date.UTC(part(0, 4), part(4, 6) - 1, part(6, 8), part(9, 11), part(11, 13), part(13, 15), part(15, 18)) + 1)
+  return BACKUP_STAMP.test(next) && next > stamp ? next : stamp
+}
+
+function listBackups(backupDir, padName) {
+  const prefix = `${padName}.`
+  const mine = []
+  for (const file of fs.readdirSync(backupDir)) {
+    if (!file.startsWith(prefix)) continue
+    const match = BACKUP_FILE_STAMP.exec(file.slice(prefix.length))
+    if (match === null) continue
+    mine.push({ file, stamp: match[1], sequence: Number(match[2] ?? 0) })
+  }
+  return mine
+}
+
+function pruneBackups(backupDir, padName) {
+  const mine = listBackups(backupDir, padName)
+  mine.sort((a, b) => (a.stamp === b.stamp ? a.sequence - b.sequence : a.stamp < b.stamp ? -1 : 1))
+  for (const { file } of mine.slice(0, Math.max(0, mine.length - BACKUPS_PER_NAME))) {
+    fs.rmSync(path.join(backupDir, file), { force: true })
+  }
 }
 
 function writeJson(filePath, value) {

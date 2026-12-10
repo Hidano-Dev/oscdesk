@@ -26,7 +26,7 @@
 
 手動検証の準備は検証用ランチャーが行う(HID-222)。config の手編集や、見本の定義の手作業での切り出しは要らない。
 
-- `protocol/pad-document-samples.json` の見本のパッド(版 2。`-Sample`、既定 `full-example`)を `surfaces/pads/<-Name>.json`(既定 `stage`。`-Sample` を指定したときの既定は見本名)に置き、それを起動時に採用する(サーフェス定義の見本は D-175 で撤去した)。**同名のファイルが既にあれば上書きせずにそのまま使う**(検証の途中でパッドを手で変えて起動し直す手順のため)。見本から作り直すときは `-Reset` を付ける(元のファイルは `surfaces/pads/.backups/` へ退避される)
+- `protocol/pad-document-samples.json` の見本のパッド(版 2。`-Sample`、既定 `full-example`)を `surfaces/pads/<-Name>.json`(既定 `stage`。`-Sample` を指定したときの既定は見本名)に置き、それを起動時に採用する(サーフェス定義の見本は D-175 で撤去した)。**同名のファイルが既にあれば上書きせずにそのまま使う**(検証の途中でパッドを手で変えて起動し直す手順のため)。見本から作り直すときは `-Reset` を付ける(元のファイルはブリッジの上書きと同じく `surfaces/pads/.backups/` へ `<名前>.<日時>.json` で退避され、名前ごとに直近 20 件が残る。以前の形 `<名前>.2026-12-10T10-00-00-000Z.json` の退避は数えないので、要らなければ手で消す。HID-572)
 - 追跡対象の `config/oscdesk.config.json` は書き換えない。`logs/verify/oscdesk.verify.config.json` に一時 config を生成し、`launchers/start-oscdesk.ps1 -ConfigPath` で起動する。`-Diagnostics` で `config/oscdesk.debug.config.json` を元にし、診断 NDJSON を出す
 - `-Secondary` で副系 `backup`(`127.0.0.1:7092`)を宛先に足す
 - `-Mock` で mock-unity を別ウィンドウで起動する(主系 7090、`-Secondary` なら副系 7092 も)。mock-unity のウィンドウには受信ログが出る。手順で「mock-unity を止めて起動し直す」ときは、そのウィンドウで Ctrl+C を押し、冒頭に表示されたコマンドを(必要なら `--boot-id` などを足して)打ち直す。ランチャーのウィンドウを閉じると mock-unity も止まる。Unity の一覧の応答を足す `-OptionsReply` / `-SecondaryOptionsReply` は、実行時の一覧と一緒に撤去した(D-175)

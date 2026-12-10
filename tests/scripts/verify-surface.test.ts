@@ -63,7 +63,49 @@ describe('verify-surface (HID-222・D-175)', () => {
     expect(readJson('surfaces/pads/stage.json')).toEqual(samplePad('full-example'))
     const backups = fs.readdirSync(path.join(root, 'surfaces', 'pads', '.backups'))
     expect(backups).toHaveLength(1)
+    // ブリッジの退避と同じ形(HID-572)
+    expect(backups[0]).toMatch(/^stage\.\d{8}T\d{9}Z\.json$/)
     expect(readJson(`surfaces/pads/.backups/${backups[0]}`)).toEqual({ edited: true })
+  })
+
+  it('names reset backups like the bridge: numbers within a millisecond, keeps the order after the clock moves back, and keeps 20 per name (HID-572)', () => {
+    const padsDir = path.join(root, 'surfaces', 'pads')
+    const backupDir = path.join(padsDir, '.backups')
+    let clock = Date.UTC(2026, 11, 10, 10, 0, 0)
+    const reset = (content: string) => {
+      fs.mkdirSync(padsDir, { recursive: true })
+      fs.writeFileSync(path.join(padsDir, 'stage.json'), content)
+      prepareVerification({ root, out: 'c.json', sample: 'full-example', name: 'stage', reset: true, now: () => clock })
+    }
+    // ほかの名前の退避と、形の違う手置きのファイルには触れない
+    fs.mkdirSync(backupDir, { recursive: true })
+    fs.writeFileSync(path.join(backupDir, 'other.20261210T100000000Z.json'), '{}')
+    fs.writeFileSync(path.join(backupDir, 'stage.manual.json'), '{}')
+
+    reset('{"n":0}')
+    reset('{"n":1}')
+    expect(fs.readdirSync(backupDir).filter(file => file.startsWith('stage.2')).sort()).toEqual([
+      'stage.20261210T100000000Z-1.json',
+      'stage.20261210T100000000Z.json',
+    ])
+
+    // 時計が戻っても、最も新しい退避の後ろに並べる(D-186)
+    clock = Date.UTC(2026, 11, 10, 9, 0, 0)
+    reset('{"n":2}')
+    expect(readJson('surfaces/pads/.backups/stage.20261210T100000001Z.json')).toEqual({ n: 2 })
+
+    clock = Date.UTC(2026, 11, 10, 11, 0, 0)
+    for (let index = 3; index < 25; index += 1) {
+      clock += 1000
+      reset(`{"n":${String(index)}}`)
+    }
+    const kept = fs.readdirSync(backupDir).filter(file => /^stage\.\d{8}T\d{9}Z(-\d+)?\.json$/.test(file))
+    expect(kept).toHaveLength(20)
+    expect(kept.map(file => readJson(`surfaces/pads/.backups/${file}`).n).sort((a: number, b: number) => a - b)).toEqual(
+      Array.from({ length: 20 }, (_, index) => index + 5),
+    )
+    expect(fs.existsSync(path.join(backupDir, 'other.20261210T100000000Z.json'))).toBe(true)
+    expect(fs.existsSync(path.join(backupDir, 'stage.manual.json'))).toBe(true)
   })
 
   it('adds secondary targets', () => {
