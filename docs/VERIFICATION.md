@@ -1259,3 +1259,13 @@ node packages/mock-unity/dist/mock-unity.js --listen-port 7090 --reply-host 127.
 4. `keys` を `b` だけにして保存し直す。**期待**: `/mb/keys`(`b`)だけが届く。行の名前(`label`)だけを変えた保存では何も届かない
 5. 最新の `osc.padDocument` の `version` で `{"v":1,"type":"osc.padAction","name":"mb","version":"<version>","widget":"mb","action":"apply","key":"b"}` を送る。**期待**: `/mb/keys` → `/mb/b/host` → `/mb/b/port` → `/mb/b/apply` の順にエコーが届き、送信ログ(`osc.sentLog`)ではこの 4 件が同じ `batch`(`size: 4`)に並ぶ
 6. パッドの JSON で `port` の `default` を `0` にして保存する。**期待**: `pad-rejected`(`default is out of range`)で断られ、パッドは変わらない
+
+## HID-561: パッドの Inspector で表の欄の初めの値とアクションの「保持値を送ってからトリガ」を編集する
+
+自動テスト: `packages/bridge/src/domain/pad-document-editor.test.ts`(`setColumnDefault`・`setActionSendValues`)、`packages/web-ui/src/pad.dom.test.tsx`(Inspector の欄と送る命令)。**認証が無いため信頼できる LAN 内でのみ試すこと。インターネットや信頼できないネットワークへ公開しない。** 画面は開発用の軽量ブラウザ(Playwright の Chromium など)で確かめる。
+
+1. `.\launchers\start-oscdesk-verify.ps1 -Mock` で起動し、`http://localhost:7080/` を開いて「パッドを編集」をオンにし、表の部品(見本の `stage` なら Members)を選ぶ
+2. 「欄」の各欄に「初めの値」が出る。トグルの欄は「なし / オン / オフ」、選択の欄は「なし」と候補、数・文字の欄は打つ欄。トグルで「オン」を選ぶ。**期待**: 選んだ値が残る。数の欄(「欄を足す」で数値の入力を足し、範囲を 1〜65535 にする)に `0` を打つ。**期待**: 欄の下に「初めの値が範囲(1〜65535)の外です」が出る。`7000` に直すと理由が消え、空にすると初めの値が外れる
+3. 数の欄の範囲を 1〜10 に狭める。**期待**: 合わなくなった初めの値(7000)は外れ、範囲の編集は断られない
+4. 「アクション」の各アクションに「値を送る: 保持値を送ってからトリガ」のチェックが出る。オンにして保存する。**期待**: 保存したパッドの JSON(`surfaces/pads/<名前>.json`)のアクションに `"sendValues": true` が付き、オフにして保存すると `sendValues` が消える。初めの値は欄の `default` に入る
+5. 行を足して保存し、アクションを押す。**期待**: HID-557 の手順 3・5 と同じく、足した行に初めの値が送られ、アクションの前に保持値が送られる

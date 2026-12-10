@@ -78,7 +78,7 @@ export function applyPadDocumentEdit(draft: unknown, edit: PadDocumentEdit): Pad
 
 /**
  * 欄の型・値域・候補を変えて合わなくなった初めの値(HID-557)を外す。外さないと、型を i から f に変える・範囲を狭めるだけの
- * 編集が「パッドとして不正」で断られ、初めの値を消す手段の無い画面では編集が進まない。外すのは編集の前から同じ表・同じ欄に
+ * 編集が「パッドとして不正」で断られ、先に初めの値を外す(HID-561 の setColumnDefault)ひと手間が要る。外すのは編集の前から同じ表・同じ欄に
  * 同じ値であったものだけ(設定の貼り付けは対象にしない。持ち込んだ合わない初めの値は、黙って消さずに検証で断る)
  */
 function withoutStaleDefaults(before: PadDocument, pad: PadDocument): PadDocument {
@@ -181,6 +181,7 @@ function applyEdit(pad: PadDocument, edit: PadDocumentEdit): PadDocument {
       if (edit.bulk) column.bulk = true
       else delete column.bulk
     })
+    case 'setColumnDefault': return withTable(pad, edit.widget, table => { setColumnDefault(table.columns[requireColumnIndex(table, edit.column)]!, edit.raw) })
     case 'addAction': return withTable(pad, edit.widget, table => {
       const actions = table.actions ?? []
       if (actions.length >= PAD_DOCUMENT.MAX_TABLE_ACTIONS) throw new PadEditError(`アクションは ${String(PAD_DOCUMENT.MAX_TABLE_ACTIONS)} 個までです`)
@@ -193,6 +194,12 @@ function applyEdit(pad: PadDocument, edit: PadDocumentEdit): PadDocument {
       if (table.actions!.length === 0) delete table.actions
     })
     case 'setActionScope': return withTable(pad, edit.widget, table => { table.actions![requireActionIndex(table, edit.action)]!.scope = edit.scope })
+    case 'setActionSendValues': return withTable(pad, edit.widget, table => {
+      const action = table.actions![requireActionIndex(table, edit.action)]!
+      // 外すときは省略で表す(HID-557 より前のパッドと同じ形に保つ)
+      if (edit.sendValues) action.sendValues = true
+      else delete action.sendValues
+    })
     case 'resize': return resize(pad, edit.rows, edit.columns)
   }
 }
@@ -652,6 +659,45 @@ function withUiRows(pad: PadDocument, widgetId: string, change: (keys: { key: st
     if (table.rows.source !== 'ui') throw new PadEditError('ターゲットが持つ行は編集できません(OSCQuery の名前空間から届きます)')
     change(table.rows.keys, table.rows.max)
   })
+}
+
+/**
+ * 欄の初めの値(HID-557)を入れる・外す(HID-561)。入力欄の文字列を欄の型として読み、値域・候補・長さに合わなければ理由を返す。
+ * 判定の正は保存の検証と同じ padColumnDefaultProblem で、ここは画面に出す日本語の理由を先に作るだけ
+ */
+function setColumnDefault(column: PadTableColumn, raw: string | null): void {
+  if (raw === null) {
+    delete column.default
+    return
+  }
+  let value: boolean | number | string
+  switch (column.kind) {
+    case 'toggle': {
+      const text = raw.trim()
+      if (text !== 'true' && text !== 'false') throw new PadEditError('トグルの欄の初めの値は true か false です')
+      value = text === 'true'
+      break
+    }
+    case 'slider':
+    case 'number':
+      value = parseNumber(column.type, raw)
+      if ((column.min !== undefined && value < column.min) || (column.max !== undefined && value > column.max)) {
+        throw new PadEditError(`初めの値が範囲(${column.min === undefined ? '' : String(column.min)}〜${column.max === undefined ? '' : String(column.max)})の外です`)
+      }
+      break
+    case 'select':
+      value = parseArgValue(column.type, raw)
+      if (!column.options.some(option => option.value === value)) throw new PadEditError('初めの値は候補のどれかにしてください')
+      break
+    case 'text':
+      value = parseArgValue('s', raw) as string
+      if (column.maxLength !== undefined && value.length > column.maxLength) throw new PadEditError(`初めの値は ${String(column.maxLength)} 文字までです`)
+      break
+  }
+  const changed = { ...column, default: value } as PadTableColumn
+  const problem = padColumnDefaultProblem(changed)
+  if (problem !== null) throw new PadEditError(`初めの値が欄に合いません: ${problem}`)
+  column.default = value
 }
 
 function setRowSource(table: PadTableWidget, source: 'target' | 'ui'): void {

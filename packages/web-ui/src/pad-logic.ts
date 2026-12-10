@@ -234,7 +234,7 @@ export function bulkState(values: readonly (Values | null)[]): { on: boolean; mi
 
 // 答えを待つ間に打ち続けられる入力欄の命令。どれも部品の id・引数・欄・行の並びを変えないので、答えを待つ間に届いた分を
 // 欄ごとに最後の 1 つだけ預かって順に送っても、別の部品・引数に当たらない(構造を変える命令は D-123 と同じく断る)
-const FIELD_OPS = new Set<PadDocumentEdit['op']>(['setLabel', 'setAddress', 'setColor', 'setArgValue', 'setRange', 'setStep', 'setOption', 'setRowLabel'])
+const FIELD_OPS = new Set<PadDocumentEdit['op']>(['setLabel', 'setAddress', 'setColor', 'setArgValue', 'setRange', 'setStep', 'setOption', 'setRowLabel', 'setColumnDefault'])
 
 function partName(part: unknown): string {
   if (typeof part !== 'object' || part === null) return ''
@@ -250,7 +250,8 @@ export function fieldKey(edit: PadDocumentEdit): string | null {
   return fieldKeyOf(
     edit.op,
     'widget' in edit ? edit.widget : '',
-    'part' in edit ? partName(edit.part) : '',
+    // 欄の初めの値(HID-561)は part でなく column で欄を指す
+    'part' in edit ? partName(edit.part) : edit.op === 'setColumnDefault' ? partName({ column: edit.column }) : '',
     'index' in edit ? edit.index : undefined,
     'key' in edit ? edit.key : undefined,
   )

@@ -245,6 +245,45 @@ describe('pad main screen: edit and palette (happy-dom)', () => {
     expect((sent('osc.padDocumentEdit').at(-1) as { edit: unknown }).edit).toEqual({ op: 'setResend', widget: 'w1', resend: false })
   })
 
+  it('edits column defaults and the sendValues of table actions in the inspector (HID-561)', () => {
+    const { container, panel, sent, receive, input } = mount()
+    act(() => switchOf(container).click())
+    act(() => panel('pad').querySelector<HTMLElement>('[data-widget="members"]')?.click())
+    const aside = container.querySelector<HTMLElement>('#panel-destinations')!
+    const lastEdit = () => sent('osc.padDocumentEdit').at(-1) as { requestId: string; edit: unknown }
+    // トグルの欄は選ぶ欄(なし / オン / オフ)
+    const toggleDefault = aside.querySelector<HTMLSelectElement>('select[aria-label="欄 active の初めの値"]')!
+    expect(toggleDefault.value).toBe('__unset__')
+    act(() => {
+      toggleDefault.value = 'true'
+      toggleDefault.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(lastEdit().edit).toEqual({ op: 'setColumnDefault', widget: 'members', column: 'active', raw: 'true' })
+
+    // 答えの作業コピーで欄を作り直す。数の欄は打つ欄で、空にすると外す
+    const members = STAGE_PAD.widgets.find((item) => item.id === 'members') as Extract<PadWidget, { kind: 'table' }>
+    const edited = { ...STAGE_PAD, widgets: STAGE_PAD.widgets.map((item) => item !== members ? item : {
+      ...members,
+      columns: [{ ...members.columns[0]!, default: true }, { id: 'port', label: 'Port', address: 'port', kind: 'number', type: 'i', min: 1, max: 65535, resend: true }],
+    }) } as typeof STAGE_PAD
+    receive({ v: 1, type: 'osc.padDocumentEdited', requestId: lastEdit().requestId, result: { ok: true, pad: edited } })
+    expect(aside.querySelector<HTMLSelectElement>('select[aria-label="欄 active の初めの値"]')!.value).toBe('true')
+    const portDefault = aside.querySelector<HTMLInputElement>('input[aria-label="欄 port の初めの値"]')!
+    input(portDefault, '7000')
+    expect(lastEdit().edit).toEqual({ op: 'setColumnDefault', widget: 'members', column: 'port', raw: '7000' })
+    receive({ v: 1, type: 'osc.padDocumentEdited', requestId: lastEdit().requestId, result: { ok: false, detail: '初めの値が範囲(1〜65535)の外です' } })
+    expect(aside.textContent).toContain('初めの値が範囲(1〜65535)の外です')
+    input(portDefault, '')
+    expect(lastEdit().edit).toEqual({ op: 'setColumnDefault', widget: 'members', column: 'port', raw: null })
+    receive({ v: 1, type: 'osc.padDocumentEdited', requestId: lastEdit().requestId, result: { ok: true, pad: edited } })
+
+    // アクションの「保持値を送ってからトリガ」
+    const sendValues = [...aside.querySelectorAll<HTMLLabelElement>('label.check')].filter((label) => label.textContent?.includes('保持値を送ってからトリガ'))
+    expect(sendValues).toHaveLength(2)
+    act(() => sendValues[0]!.querySelector('input')!.click())
+    expect(lastEdit().edit).toEqual({ op: 'setActionSendValues', widget: 'members', action: 'reset', sendValues: true })
+  })
+
   it('places a palette candidate with addWidgetFromNode, lists the unsupported nodes and refreshes', () => {
     const { container, panel, sent, receive } = mount()
     receive(wireSample('downstream-osc-query-targets'))
