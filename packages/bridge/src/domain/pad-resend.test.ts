@@ -28,6 +28,19 @@ describe('pad resend settings (D-165・D-169)', () => {
     expect(settings.handleUiFrame({ v: 1, type: 'osc.padDocumentRequest' }, 'c1')).toBe(false)
   })
 
+  it('forgets unfinished startup syncs (the adopted pad was deleted) but keeps the boot ids (HID-568)', () => {
+    const initial = { auto: true, boots: [{ target: '10.0.0.1:9000', bootId: 'boot-1' }], unfinished: ['10.0.0.1:9000'] }
+    const { settings, saved } = setup(initial)
+    settings.forgetUnfinished()
+    expect(saved.at(-1)).toEqual({ auto: true, boots: [{ target: '10.0.0.1:9000', bootId: 'boot-1' }] })
+    // やり直しもしない(同じ起動 ID は起動ではない)
+    expect(settings.observeBoot('10.0.0.1:9000', 'boot-1')).toBe(false)
+    // 記録が無ければ書かない
+    const count = saved.length
+    settings.forgetUnfinished()
+    expect(saved).toHaveLength(count)
+  })
+
   it('treats a changed or never seen boot id as a start, and the same one as a recovery', () => {
     const { settings, saved } = setup({ auto: true, boots: [{ target: '10.0.0.1:9000', bootId: 'boot-1' }] })
     // ブリッジの再起動の前に見た起動 ID と同じなら起動ではない(動いていたターゲット)

@@ -42,6 +42,23 @@ describe('pad values file (D-169)', () => {
     expect(store.load('other')).toBeNull()
   })
 
+  it('deletes the file of a pad and drops its pending write (HID-568)', () => {
+    const { store, fire } = setup()
+    store.save('live', VALUES)
+    store.save('other', VALUES)
+    fire()
+    store.save('live', VALUES)
+    store.delete('live')
+    fire()
+    expect(fs.existsSync(padValuesFilePath(dir, 'live'))).toBe(false)
+    expect(store.load('live')).toBeNull()
+    expect(store.load('other')).toEqual(VALUES)
+    // 無いパッド・不正な名前では何もしない
+    expect(() => store.delete('missing')).not.toThrow()
+    expect(() => store.delete('../other')).not.toThrow()
+    expect(store.load('other')).toEqual(VALUES)
+  })
+
   it('flushes a pending save before reading the same pad', () => {
     const { store } = setup()
     store.save('live', VALUES)

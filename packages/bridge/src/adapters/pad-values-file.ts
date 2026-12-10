@@ -131,6 +131,18 @@ export function createPadValuesFileStore(options: {
         }, delayMs)
       }
     },
+    delete(name) {
+      if (!isValidSurfaceName(name)) return
+      // 書き込み待ちを先に捨てる(消した後に間引きの書き込みでファイルが戻らないように)
+      pending.delete(name)
+      const file = padValuesFilePath(dir, name)
+      try {
+        options.fs.rmSync(file, { force: true })
+      } catch (error) {
+        // 残っても、同じ名前で作り直したパッドの採用で当たるものだけが戻る(当たらない値は捨てて保存し直す)
+        logWarn('(WARN, BRIDGE)', `Failed to delete held values of pad "${name}" ("${file}"): ${describeError(error)}`)
+      }
+    },
     flush,
     close() {
       flush()

@@ -46,7 +46,7 @@ function setup() {
   const store = createNamedJsonStore({ dir, schema: PadDocumentStoredSchema, upgrade: upgradePadDocument, logInfo: vi.fn() })
   const pads = createPadManager({
     store, activeStore: createPadActiveFile({ dir, fs }), publish, fire,
-    valuesStore: { load: name => saved.get(name) ?? null, save: (name, values) => saved.set(name, values) },
+    valuesStore: { load: name => saved.get(name) ?? null, save: (name, values) => saved.set(name, values), delete: (name) => { saved.delete(name) } },
     logInfo: vi.fn(), logWarn: vi.fn(), epoch: 'run1', now: () => Date.parse('2026-11-28T10:00:00.000Z'),
   })
   const projects = createProjectManager({

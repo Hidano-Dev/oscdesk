@@ -32,6 +32,11 @@ export interface NamedJsonStore<T> {
   /** 保存せずに検証だけ行う。 */
   validate(name: string, input: unknown): StoreResult<T>
   readRaw(name: string): StoreResult<string>
+  /**
+   * 文書を消す(HID-568・D-185)。消す前の内容は保存の上書きと同じく .backups へ退避する(取り消しの UI は持たないが、手で戻せる)。
+   * 無ければ not-found、消せなければ write-failed
+   */
+  remove(name: string): StoreResult<null>
 }
 
 /** label は文言の対象名(既定は `pad`)。 */

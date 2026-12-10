@@ -86,6 +86,48 @@ describe('OSC pad (D-080・D-167)', () => {
     expect(await client.waitForFrame(echoOf('/pad/next'), 10_000)).toMatchObject({ args: [] })
   }, 90_000)
 
+  test('deleting a saved pad removes its document and held values, and deleting the adopted one leaves no pad after a restart (HID-568)', async () => {
+    const surfacesDir = path.join(workDir, 'surfaces')
+    const padsDir = path.join(surfacesDir, 'pads')
+    const valuesDir = path.join(surfacesDir, '.values')
+    stack = await startStack({ configOverrides: { surfaces: { dir: surfacesDir } } })
+    const withLevel = { ...PAD, widgets: [...PAD.widgets, { id: 'level', kind: 'slider', row: 0, column: 1, label: 'Level', address: '/pad/level', type: 'f', min: 0, max: 1 }] }
+
+    stack.client.send({ v: 1, type: 'osc.padSave', name: 'spare', pad: PAD })
+    await stack.client.waitForFrame(frame => frame.type === 'osc.padDocument' && frame.name === 'spare')
+    stack.client.send({ v: 1, type: 'osc.padSave', name: 'live', pad: withLevel })
+    const adopted = await stack.client.waitForFrame(frame => frame.type === 'osc.padDocument' && frame.name === 'live')
+    stack.client.send({ v: 1, type: 'osc.padSet', name: 'live', version: versionOf(adopted), widget: 'level', value: 0.5 })
+    await stack.client.waitForFrame(frame => frame.type === 'osc.padValues' && !frame.full)
+    const valuesFile = path.join(valuesDir, 'live.pad-values.json')
+    await expect.poll(() => fs.existsSync(valuesFile), { timeout: 5_000 }).toBe(true)
+
+    // 採用していないパッドを消しても、採用中のパッドはそのまま
+    stack.client.send({ v: 1, type: 'osc.padDelete', name: 'spare' })
+    expect(await stack.client.waitForFrame(frame => frame.type === 'osc.padList' && !frame.names.includes('spare'))).toEqual({ v: 1, type: 'osc.padList', names: ['live'], active: 'live' })
+    expect(await stack.client.waitForFrame(frame => frame.type === 'notice')).toMatchObject({ level: 'info', code: 'pad-deleted' })
+    expect(fs.existsSync(path.join(padsDir, 'spare.json'))).toBe(false)
+
+    // 採用中のパッドを消すと採用なしになり、保持値と採用の記録も消える
+    stack.client.send({ v: 1, type: 'osc.padDelete', name: 'live' })
+    expect(await stack.client.waitForFrame(frame => frame.type === 'osc.padList' && frame.names.length === 0)).toEqual({ v: 1, type: 'osc.padList', names: [], active: null })
+    expect(fs.existsSync(path.join(padsDir, 'live.json'))).toBe(false)
+    expect(fs.existsSync(valuesFile)).toBe(false)
+    expect(fs.existsSync(path.join(padsDir, '.active.json'))).toBe(false)
+    // 消した文書は .backups に残る(手で戻せる)
+    expect(fs.readdirSync(path.join(padsDir, '.backups')).filter(file => file.startsWith('live.') || file.startsWith('spare.')).length).toBeGreaterThanOrEqual(2)
+
+    // 無いパッドは断る
+    stack.client.send({ v: 1, type: 'osc.padDelete', name: 'live' })
+    expect(await stack.client.waitForFrame(frame => frame.type === 'notice' && frame.code !== 'pad-deleted')).toMatchObject({ level: 'error', code: 'pad-delete-rejected', detail: 'pad "live" not found' })
+
+    await stack.restartBridge()
+    stack.client.send({ v: 1, type: 'osc.padDocumentRequest' })
+    expect(await stack.client.waitForFrame(frame => frame.type === 'osc.padList')).toEqual({ v: 1, type: 'osc.padList', names: [], active: null })
+    expect(await frameWithin(stack.client, frame => frame.type === 'osc.padDocument', 1_500)).toBeNull()
+    expect(fs.existsSync(valuesFile)).toBe(false)
+  }, 90_000)
+
   test('a stored pad that newer rules reject is loaded after removing the parts that no longer fit (D-174)', async () => {
     const padsDir = path.join(workDir, 'surfaces', 'pads')
     fs.mkdirSync(padsDir, { recursive: true })

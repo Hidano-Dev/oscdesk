@@ -944,6 +944,13 @@
       "frame": { "v": 1, "type": "osc.padLoad", "name": "take-02" }
     },
     {
+      "name": "upstream-pad-delete",
+      "direction": "upstream",
+      "valid": true,
+      "frame": { "v": 1, "type": "osc.padDelete", "name": "take-02" },
+      "note": "保存済みのパッドを消す(HID-568・D-185)。文書と保持値のファイルを消し、全 UI へ osc.padList を配り直す。採用中のパッドなら採用なし(active: null)になる。無ければ pad-delete-rejected"
+    },
+    {
       "name": "upstream-pad-save",
       "direction": "upstream",
       "valid": true,
@@ -978,6 +985,19 @@
       "direction": "upstream",
       "valid": false,
       "frame": { "v": 1, "type": "osc.padSave", "name": "../take", "pad": {} }
+    },
+    {
+      "name": "upstream-pad-delete-path-traversal",
+      "direction": "upstream",
+      "valid": false,
+      "frame": { "v": 1, "type": "osc.padDelete", "name": "../take" }
+    },
+    {
+      "name": "upstream-pad-delete-with-version",
+      "direction": "upstream",
+      "valid": false,
+      "frame": { "v": 1, "type": "osc.padDelete", "name": "take-02", "version": "a1b2c3d4e5f6-2" },
+      "note": "消すのは名前だけで選ぶ(版で照合しない)。未知のキーは strict で断る"
     },
     {
       "name": "upstream-pad-press",

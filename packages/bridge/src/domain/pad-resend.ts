@@ -50,6 +50,11 @@ export interface PadResendSettings {
   syncStarted(target: string): void
   /** その送り先への同期(起動・手動を問わない)を送り終えた。終わっていない起動の同期の記録を外す */
   syncFinished(target: string): void
+  /**
+   * 終わっていない起動の同期の記録をすべて外す(採用中のパッドを消した。HID-568)。送りかけの値のパッドがもう無いので、
+   * 再起動後に別のパッドの値で「やり直し」をしない。見た起動 ID は残す
+   */
+  forgetUnfinished(): void
   /** osc.padResendSet なら処理して true */
   handleUiFrame(frame: UpstreamFrame, clientId: ClientId): boolean
   publish(clientId?: ClientId): void
@@ -120,6 +125,12 @@ export function createPadResendSettings(deps: {
     syncFinished(target) {
       retry.delete(target)
       if (!unfinished.delete(target)) return
+      save()
+    },
+    forgetUnfinished() {
+      retry.clear()
+      if (unfinished.size === 0) return
+      unfinished.clear()
       save()
     },
     handleUiFrame(uiFrame) {

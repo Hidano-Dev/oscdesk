@@ -54,5 +54,13 @@ export function createPadActiveFile(options: { dir: string; fs: PadActiveFs; log
         logWarn('(WARN, BRIDGE)', `Failed to remember pad selection "${name}".`, error)
       }
     },
+    clear() {
+      try {
+        options.fs.rmSync(file, { force: true })
+      } catch (error) {
+        // 残ると再起動で消したパッドを復元しに行くが、読めずに警告して採用なしで始まるだけなので、警告に留める
+        logWarn('(WARN, BRIDGE)', `Failed to clear pad selection file "${file}".`, error)
+      }
+    },
   }
 }
