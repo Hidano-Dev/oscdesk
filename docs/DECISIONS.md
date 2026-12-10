@@ -90,7 +90,7 @@
 - **証跡**: 証跡は debug 起動時の NDJSON(`logs/diagnostics/oscdesk-*.ndjson`)とブリッジの標準出力に集約する。画面上の診断パネルと手動のログ削除は持たず、容量上限は debug 時も自動パージで守る。(D-031)
 - **送信ログ**: Unity へ送った OSC はブリッジが直近 1,000 件をメモリに持ち、`osc.sentLog` で配る(250 ms ごとにまとめる。揮発する表示用で、証跡ではない)。(D-067・D-110)
 - **想定外の例外**: 上りのフレーム・OSC の受信・HTTP の処理で起きた想定外の例外は、その 1 件だけを捨てて `(ERROR, BRIDGE)` に記録し、ブリッジを止めない(要求元がいれば `internal-error` か 500 で答える)。(D-129)
-- **ブリッジが持つファイル**: パッド(`surfaces/pads/` と `.active.json`。上書きのたびに `.backups/` へ 20 件)、パッドの保持値(保持値の保存先の `<名前>.pad-values.json`)と自動の再送の設定(`.pad-resend.json`)、送り先の選択・端末の別名・ネットワークの設定(保持値の保存先の `.destinations.json`・`.device-aliases.json`・`.network-settings.json`)。保持値の保存先の既定は `surfaces/.values`。どれも一時ファイル + rename で原子的に書き、読めないときは警告して既定で起動する。撤去の前のサーフェス定義(`surfaces/*.json`)と保持値(`<名前>.values.json`)は読まずに残す。(D-044・D-080・D-078・D-092・D-113・D-169)
+- **ブリッジが持つファイル**: パッド(`surfaces/pads/` と `.active.json`。上書きのたびに `.backups/` へ 20 件。名前の日時は時計が戻っても最も新しい退避より後にする)、パッドの保持値(保持値の保存先の `<名前>.pad-values.json`)と自動の再送の設定(`.pad-resend.json`)、送り先の選択・端末の別名・ネットワークの設定(保持値の保存先の `.destinations.json`・`.device-aliases.json`・`.network-settings.json`)。保持値の保存先の既定は `surfaces/.values`。どれも一時ファイル + rename で原子的に書き、読めないときは警告して既定で起動する。撤去の前のサーフェス定義(`surfaces/*.json`)と保持値(`<名前>.values.json`)は読まずに残す。(D-044・D-080・D-078・D-092・D-113・D-169・D-186)
 
 ## テストと開発
 
