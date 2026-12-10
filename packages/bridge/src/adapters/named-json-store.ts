@@ -11,6 +11,8 @@ import { formatStoreError, type NamedJsonStore, type StoreResult } from '../doma
 // 上書きで失わないための履歴。無制限に溜めるとディスクを食うので名前ごとに直近だけ残す。
 const BACKUP_DIR_NAME = '.backups'
 const BACKUPS_PER_NAME = 20
+// 同じミリ秒の退避に足す番号の上限。届くのは時計が止まったときくらいなので、そのときは退避できないとして保存・削除を断る
+const MAX_BACKUP_SEQUENCE = 999
 const FILE_EXTENSION = '.json'
 
 export function createNamedJsonStore<T>(options: {
@@ -125,9 +127,7 @@ export function createNamedJsonStore<T>(options: {
       if (!fs.existsSync(target)) return { ok: false, error: { kind: 'not-found', name } }
       try {
         // 消す前の内容は上書きと同じく .backups へ退避する(誤って消したパッドを手で戻せるように)。退避できなければ消さない
-        fs.mkdirSync(backupDir, { recursive: true })
-        fs.copyFileSync(target, path.join(backupDir, `${name}.${backupStamp(now())}${FILE_EXTENSION}`))
-        pruneBackups(backupDir, name)
+        backup(target, name)
         fs.rmSync(target)
       } catch (error) {
         return { ok: false, error: { kind: 'write-failed', name, detail: describe(error) } }
@@ -136,17 +136,39 @@ export function createNamedJsonStore<T>(options: {
     },
   }
 
+  // 今の内容を .backups へ退避し、名前ごとの上限を超えた古いものを消す
+  function backup(target: string, name: string): void {
+    fs.mkdirSync(backupDir, { recursive: true })
+    const stamp = backupStamp(now())
+    // 同じミリ秒に 2 回退避すると(保存の直後の削除など)同じ名前になり、先の退避を黙って上書きして
+    // その前の版が消える(HID-569)。同じミリ秒の退避があれば、その最大の番号の次を付ける。空いた最小の番号を使うと、
+    // 上限を超えて消した後の空き(番号なし・-1 …)に新しい退避が入り、並べると最も古く見えてすぐに消されてしまう。
+    // COPYFILE_EXCL で書くので、数えてから書くまでの間に別の書き手が同じ名前を作っても上書きしない
+    const existing = listBackups(backupDir, name).filter(entry => entry.stamp === stamp)
+    let sequence = existing.length === 0 ? 0 : Math.max(...existing.map(entry => entry.sequence)) + 1
+    for (;;) {
+      if (sequence > MAX_BACKUP_SEQUENCE) {
+        throw new Error(`could not name a backup of "${name}": ${String(MAX_BACKUP_SEQUENCE)} backups already have the time stamp ${stamp} (is the clock stuck?)`)
+      }
+      const file = `${name}.${stamp}${sequence === 0 ? '' : `-${String(sequence)}`}${FILE_EXTENSION}`
+      try {
+        fs.copyFileSync(target, path.join(backupDir, file), fs.constants.COPYFILE_EXCL)
+        break
+      } catch (error) {
+        if (!isErrorCode(error, 'EEXIST')) throw error
+        sequence += 1
+      }
+    }
+    pruneBackups(backupDir, name)
+  }
+
   function write(name: string, value: T): StoreResult<T> {
       const checked = { ok: true as const, value }
       const target = filePath(name)
       const temp = `${target}.${String(process.pid)}.tmp`
       try {
         fs.mkdirSync(dir, { recursive: true })
-        if (fs.existsSync(target)) {
-          fs.mkdirSync(backupDir, { recursive: true })
-          fs.copyFileSync(target, path.join(backupDir, `${name}.${backupStamp(now())}${FILE_EXTENSION}`))
-          pruneBackups(backupDir, name)
-        }
+        if (fs.existsSync(target)) backup(target, name)
         // 書き込み途中の電源断・クラッシュで文書が半端に残らないよう、一時ファイル経由で置き換える
         fs.writeFileSync(temp, `${JSON.stringify(checked.value, null, 2)}\n`, 'utf8')
         fs.renameSync(temp, target)
@@ -159,17 +181,29 @@ export function createNamedJsonStore<T>(options: {
 }
 
 function backupStamp(timestamp: number): string {
-  // 同一ミリ秒の連続保存でも衝突しないよう、ミリ秒まで入れる
+  // 秒までだと続けての保存で衝突するので、ミリ秒まで入れる(同じミリ秒の 2 回目からは backup が番号を足す。HID-569)
   return new Date(timestamp).toISOString().replace(/[-:]/g, '').replace('.', '')
 }
 
-function pruneBackups(backupDir: string, name: string): void {
+function listBackups(backupDir: string, name: string): { file: string; stamp: string; sequence: number }[] {
   const prefix = `${name}.`
-  const stampPattern = /^\d{8}T\d{9}Z\.json$/
-  const mine = fs.readdirSync(backupDir)
-    .filter(file => file.startsWith(prefix) && stampPattern.test(file.slice(prefix.length)))
-    .sort()
-  for (const file of mine.slice(0, Math.max(0, mine.length - BACKUPS_PER_NAME))) {
+  // 同じミリ秒の 2 回目からは `-<番号>` が付く(HID-569)
+  const stampPattern = /^(\d{8}T\d{9}Z)(?:-(\d+))?\.json$/
+  const mine: { file: string; stamp: string; sequence: number }[] = []
+  for (const file of fs.readdirSync(backupDir)) {
+    if (!file.startsWith(prefix)) continue
+    const match = stampPattern.exec(file.slice(prefix.length))
+    if (match === null) continue
+    mine.push({ file, stamp: match[1] ?? '', sequence: Number(match[2] ?? 0) })
+  }
+  return mine
+}
+
+function pruneBackups(backupDir: string, name: string): void {
+  const mine = listBackups(backupDir, name)
+  // 文字列の並びでは `-1.json` が `.json` より前に、`-10` が `-2` より前に来て新しい退避から消してしまうので、日時と番号で並べる
+  mine.sort((a, b) => (a.stamp === b.stamp ? a.sequence - b.sequence : a.stamp < b.stamp ? -1 : 1))
+  for (const { file } of mine.slice(0, Math.max(0, mine.length - BACKUPS_PER_NAME))) {
     fs.rmSync(path.join(backupDir, file), { force: true })
   }
 }
