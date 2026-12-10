@@ -283,12 +283,20 @@ export function buildPalette(methods: readonly OscQueryMethod[], containers: rea
   // 同じ FULL_PATH の項目は先に部品にできた 1 つだけを載せる(HID-563)。正しい木ではパスが一意だが、細工したホストが同じアドレスを
   // 何千も返すと、選択の候補をターゲットの VALS から取る処理(targetVals)が操作とエコーのたびにその全部を走ることになる。
   // まとめておけば、1 アドレスの項目はターゲットの数までに収まる。席を取るのは項目になったノードだけ(部品にできないノードが先に
-  // 出ても、後ろの部品にできるノードを隠さない)。未対応の一覧も同じアドレスを 1 回だけ出す
+  // 出ても、後ろの部品にできるノードを隠さない)。未対応の一覧も同じアドレスを 1 回だけ出す。2 つの重複除きは独立させる
+  // (HID-567)。項目の席が埋まったアドレスでも部品にできないノードは未対応に載せる。そうしないと、部品にできるノードが先か後かで
+  // 未対応の一覧が変わる
   const itemAddresses = new Set<string>()
   const unsupportedAddresses = new Set<string>()
+  // 部品にできると分かったアドレスと TYPE の組。書けるノードが部品にできるかはアドレスと TYPE だけで決まる(padWidgetFromNode)ので、
+  // 同じ組の繰り返しは判定せずに飛ばせる。同じアドレスを何千も返すホストで判定(VALS の写しを含む)を繰り返さない
+  const supportedKeys = new Set<string>()
   for (const method of methods) {
     if (method.access !== 2 && method.access !== 3) continue
-    if (itemAddresses.has(method.address)) continue
+    // 両方の席が埋まったアドレスはもう何も変えない
+    if (itemAddresses.has(method.address) && unsupportedAddresses.has(method.address)) continue
+    const key = `${method.address}\0${method.type ?? ''}`
+    if (supportedKeys.has(key)) continue
     // 切り詰めるのは未対応の一覧に出す文字列だけ。部品にする TYPE は切り詰めない(切ると受け手が受ける引数の並びと
     // 違うメッセージを表し、後ろにある未対応の型も隠れる)。長すぎる TYPE は未対応にする
     const type = method.type
@@ -308,12 +316,17 @@ export function buildPalette(methods: readonly OscQueryMethod[], containers: rea
       else dropped += 1
       continue
     }
+    if (itemAddresses.has(method.address)) {
+      supportedKeys.add(key)
+      continue
+    }
     const kind = decided.kind
     if (items.length >= OSCQUERY.MAX_PALETTE_ITEMS) {
       dropped += 1
       continue
     }
     itemAddresses.add(method.address)
+    supportedKeys.add(key)
     items.push({
       address: method.address,
       type,
