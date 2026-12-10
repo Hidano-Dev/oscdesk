@@ -944,7 +944,7 @@
 - **判断(公開)**: npmjs への公開は所有者の手動の `npm publish`(2 要素認証)にし、手順を `docs/UPM_PACKAGE.md` に書く。トークンはリポジトリにも CI のシークレットにも置かない。タグ起点の GitHub Actions はトークンを CI に置くことになり、`.github/` の変更でもあるので、この判断では採らない
 - **既知の限界**: リポジトリにライセンスが無いため、パッケージにも `LICENSE.md` と `license` が無い。公開の前に所有者が決める(`docs/UPM_PACKAGE.md` の「初回だけ」)。ファイルを写して使っていた利用側は、写した `.meta` の GUID が違えば付けてある `OscReceiver` が Missing Script になる(付け直すかシーンの GUID の置き換えが要る。利用側の判断)
 
-### D-097: トリガ待ちのアプリ向けに、再送を自動で適用する窓 `OscResendWindow` を受け口のパッケージの中核に持つ
+### D-097: トリガ待ちのアプリ向けに、再送を自動で適用する窓 `OscResendWindow` を受け口のパッケージの中核に持つ (→ D-182 で覆した)
 
 - **背景**: 値を「届いた時点では保持だけ、適用はトリガを待つ」意味論にすると、ブリッジの再送(初めての pong・喪失からの回復、D-045)にはトリガが伴わないため、Unity を再起動するたびに操作者がトリガを押し直すことになる。再送とふだんの操作は OSC 上で区別できない。フォーク a8-oscdesk のホストはこれを「再送が起きる契機にだけ窓を開き、窓の中で届いた値を再送とみなして自動適用する」状態機械で解いていた。トリガ待ちを採るアプリなら案件に関係なく要る(HID-356)
 - **判断**: ホストの状態機械を案件の語を含まない名前で `Runtime/Core/OscResendWindow.cs`(アセンブリ `OscDesk.Receiver`、`UnityEngine` 非依存)に移す。窓を開く契機は `Open(PlayStart)` の明示と、`GapSeconds` 以上の受信の空きの後の最初の受信(`NoteReceive` / `NoteValue` / `NoteTrigger`。`ReopenOnGap` で切れる)。閉じ方は最後の値から `QuietSeconds` 静か(`Tick` → `Quiet`)とトリガ(`NoteTrigger` → `Trigger`)。時刻は呼び出し側が注入する。状態遷移はホストの EditMode テストを移植して固定し、閾値の検査(0 以下と NaN の拒否)は setter でも行う。窓が何を集めて何を適用するかは利用側の規則なので持たない(開いたことを戻り値で知らせ、利用側が集めた対象を忘れる)
@@ -1889,3 +1889,14 @@
 - **退けた案**: (a) Apache-2.0 — 特許の許諾が明示されるが、この規模の道具では MIT との差が小さく、他の `com.hidano.*` と揃わない。(b) 公開の時まで決めない — 公開のリポジトリにライセンスが無い状態が続く
 - **覆したもの**: D-096 の既知の限界「リポジトリにライセンスが無いため、パッケージにも `LICENSE.md` と `license` が無い」
 - **テスト**: この判断自体は文書だけ(`corepack pnpm test:guards`)
+
+## 2026-12-10 受け口の再送の窓の撤去
+
+### D-182: 受け口のパッケージから再送の窓 `OscResendWindow` を撤去し、トリガ待ちのアプリは同期の合図で区切る(HID-565)
+
+- **背景**: D-097 の `OscResendWindow` は、ブリッジが初めての pong・喪失からの回復で保持値を送り直していた(D-045)ころに、その再送を受信の途絶(既定 6 秒)から推測して拾う窓だった。D-175 でその再送は無くなり、パッドの保持値は `/sys/sync/begin` … `/sys/sync/end` に挟まれた同期で届く(D-169)。受け口は `onSyncBegan` / `onSyncEnded` で区切りを知らせる(D-166)。窓が前提にした契機は残っておらず、短い途絶の再送を拾うかの検討(HID-363)も前提が無くなった。パッケージはまだ npmjs に公開していない(HID-361)
+- **判断**: oscdesk-unity の `Runtime/Core/OscResendWindow.cs`(`OscResendWindow`・`OscResendWindowReason`・`OscResendWindowClose`)とそのテストを撤去する。トリガ待ちのアプリは、`onSyncBegan` から `onSyncEnded` の間に届いた値を同期の値として、終わりでトリガを待たずに適用する(`docs/UNITY_PROTOCOL.md`「トリガ待ちのアプリでの同期の扱い」)。`OscKeyedBook<T>` の `Store` の真偽値(窓の中で届いた印。D-099)は窓の型に依存していないので残し、同期の間に届いたキーの印に使える
+- **理由**: 合図で区切れるので、途絶の長さから推測する必要が無い。推測の窓は、同期と関係の無い途絶(Editor の Pause など)の後のふだんの操作を自動で適用してしまう余地を持つ。公開前なら、利用者の互換を気にせず API を減らせる
+- **退けた案**: (a) 窓を残す — 今のブリッジが送らない契機を前提にした API が、公開する最初の版に入る。(b) 窓を同期の合図で開閉する形に作り直す — `onSyncBegan` / `onSyncEnded` と `OscSyncSession` で足り、薄い包みにしかならない
+- **覆したもの**: D-097(全体)
+- **テスト**: oscdesk-unity の EditMode テスト(`OscResendWindowTests` を消す。同期の合図は `OscSyncTrackerTests` が固定している)。この文書は `corepack pnpm test:guards`
