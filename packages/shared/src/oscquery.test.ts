@@ -235,6 +235,22 @@ describe('buildPalette', () => {
     expect(palette.unsupported).toEqual([{ address: '/gain', type: 'h', reason: 'unsupported-type' }])
   })
 
+  it('lists an unsupported node at an address that already has an item, whatever the node order (HID-567)', () => {
+    const contents = {
+      first: { FULL_PATH: '/gain', TYPE: 'f', ACCESS: 3 },
+      second: { FULL_PATH: '/gain', TYPE: 'h', ACCESS: 3 },
+      third: { FULL_PATH: '/gain', TYPE: 'h', ACCESS: 3 },
+    }
+    for (const order of [['first', 'second', 'third'], ['second', 'first', 'third'], ['second', 'third', 'first']] as const) {
+      const parsed = parseOscQueryNamespace({ CONTENTS: Object.fromEntries(order.map(key => [key, contents[key]])) })
+      if (!parsed.ok) throw new Error('parse failed')
+      const palette = buildPalette(parsed.methods)
+      expect(palette.items.map(item => [item.address, item.type])).toEqual([['/gain', 'f']])
+      expect(palette.unsupported).toEqual([{ address: '/gain', type: 'h', reason: 'unsupported-type' }])
+      expect(palette.dropped).toBe(0)
+    }
+  })
+
   it('rejects addresses with OSC pattern characters or non-ASCII', () => {
     expect(isPaletteAddress('/a/b_1')).toBe(true)
     for (const address of ['/a*', '/a b', '/日本', '/a//b', '/a/', 'a']) expect(isPaletteAddress(address)).toBe(false)
