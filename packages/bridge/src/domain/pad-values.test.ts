@@ -332,4 +332,22 @@ describe('select options from the target VALS (D-179)', () => {
     // 型の合わない値は保持値に入れない
     expect(values.adopt(document, { widgets: [{ widget: 'mic', address: '/lip/mic', value: 3 }], rows: [] })).toBe(1)
   })
+
+  it('still refuses values that do not fit the type when it does not check the target options', () => {
+    const values = createPadValues({ targetPalette: () => [] })
+    // i は int32 の整数、s は OSC の文字列だけ(保存した値・プロジェクトファイルから送れない値を通さない)
+    expect(values.adopt(document, { widgets: [
+      { widget: 'pair', address: '/pair', value: [1, 1.5] },
+      { widget: 'mic', address: '/lip/mic', value: 'a\u0000b' },
+    ], rows: [] })).toBe(2)
+    expect(values.adopt(document, { widgets: [{ widget: 'pair', address: '/pair', value: [1, 2 ** 31] }], rows: [] })).toBe(1)
+    expect(values.resendMessages()).toEqual([])
+  })
+
+  it('reads an f echo as the VALS candidate it rounds to', () => {
+    const F_SELECT = { id: 'gain', kind: 'select', row: 0, column: 0, label: 'Gain', address: '/gain', type: 'f', options: [], optionsFromTarget: true }
+    const values = createPadValues({ targetPalette: () => [{ address: '/gain', range: range([0.1, 0.2]) }] })
+    values.adopt(pad([F_SELECT]), { widgets: [], rows: [] })
+    expect(values.echo('/gain', [{ type: 'f', value: Math.fround(0.1) }]).widgets).toEqual([{ widget: 'gain', value: 0.1 }])
+  })
 })

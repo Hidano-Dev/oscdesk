@@ -65,7 +65,7 @@ describe('pad main screen: run (happy-dom)', () => {
 
     const select = widget('mode')?.querySelector<HTMLSelectElement>('select')
     act(() => {
-      select!.value = '1'
+      select!.value = 'string:b'
       select!.dispatchEvent(new Event('change', { bubbles: true }))
     })
     expect(sent('osc.padSet').at(-1)).toMatchObject({ widget: 'mode', value: 'b' })
@@ -246,10 +246,17 @@ describe('select options from the target VALS (D-179, happy-dom)', () => {
     receive(targets(['/lip/mic', ['bt']]))
     expect(optionTexts(mic())).toEqual(['—', 'なし', 'bt'])
     act(() => {
-      mic()!.value = '1'
+      mic()!.value = 'string:bt'
       mic()!.dispatchEvent(new Event('change', { bubbles: true }))
     })
     expect(sent('osc.padSet').at(-1)).toMatchObject({ widget: 'mic', value: 'bt' })
+    // 候補は値で選ぶ(候補の並びが変わっても、選んだ値を送る)
+    receive(targets(['/lip/mic', ['line', 'bt', 'usb']]))
+    act(() => {
+      mic()!.value = 'string:usb'
+      mic()!.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(sent('osc.padSet').at(-1)).toMatchObject({ widget: 'mic', value: 'usb' })
   })
 })
 

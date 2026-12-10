@@ -3,7 +3,9 @@ import {
   PAD_ROW_KEY_PATTERN,
   PROJECT_FILE,
   hasLoneSurrogate,
+  fitsSelectOption,
   isHoldingWidget,
+  padCellAddress,
   padTargetRowKeys,
   padTargetRows,
   targetVals,
@@ -45,6 +47,8 @@ type Control = Pick<PadValueWidget | PadField | PadTableColumn, 'kind' | 'type'>
  * 保持値を候補に無いとして捨てない(利用者の選択を失わない)
  */
 type TargetValsAt = (argIndex: number) => readonly (number | string | boolean)[]
+/** 1 つの操作の VALS を引く。ターゲットの候補を取る選択のときだけ呼ぶ(パレットは全ターゲットで 26 万件まで届くので、スライダーの操作のたびに走査しない) */
+type TargetVals = () => readonly (number | string | boolean)[]
 
 export type ArgsResult = { ok: true; args: OscArg[] } | { ok: false; reason: string }
 
@@ -80,7 +84,7 @@ const isOscText = (value: string, max: number) => value.length <= max && !value.
 
 /** 表の 1 マスのアドレス(/<表のアドレス>/<行のキー>/<欄のアドレス>。D-164) */
 export function cellAddress(table: Pick<PadTableWidget, 'address'>, key: string, relative: string): string {
-  return `${table.address}/${key}/${relative}`
+  return padCellAddress(table.address, key, relative)
 }
 
 export function isRowKey(key: string): boolean {
@@ -122,7 +126,7 @@ export function padArgsToOsc(args: readonly PadArg[]): ArgsResult {
 }
 
 /** 1 つの値を、値を持つ操作の型と値域で 1 つの OSC の引数にする(組み合わせの型の引数・表の欄と、色以外の部品) */
-function scalarArg(control: Control, value: PadValue, vals?: readonly (number | string | boolean)[]): OscArg | string {
+function scalarArg(control: Control, value: PadValue, vals?: TargetVals): OscArg | string {
   const label = control.kind
   switch (control.kind) {
     case 'toggle':
@@ -138,10 +142,13 @@ function scalarArg(control: Control, value: PadValue, vals?: readonly (number | 
       return { type: control.type as 'i' | 'f', value }
     }
     case 'select': {
-      // ターゲットの候補を取る選択は、操作のときだけ今の VALS を足した候補で確かめる(vals が無ければ所属を問わない)
-      const fromTarget = control.optionsFromTarget === true
-      const options = fromTarget && vals !== undefined ? withTargetOptions(control as PadControl, vals).options ?? [] : control.options ?? []
-      if ((!fromTarget || vals !== undefined) && !options.some(option => option.value === value)) return 'not-an-option'
+      // ターゲットの候補を取る選択は、操作のときだけ今の VALS を足した候補で確かめる(vals が無ければ所属を問わず、型に合う
+      // 候補になれる値か — i は int32・f は float32・s は OSC の文字列 — だけを見る。保存した値やプロジェクトファイルから
+      // 送れない値を通さない)
+      if (control.optionsFromTarget === true) {
+        if (typeof value === 'boolean' || Array.isArray(value) || !fitsSelectOption(control.type, value)) return `type-mismatch: select expects a value of type ${control.type}`
+        if (vals !== undefined && !(withTargetOptions(control as PadControl, vals()).options ?? []).some(option => option.value === value)) return 'not-an-option'
+      } else if (!(control.options ?? []).some(option => option.value === value)) return 'not-an-option'
       if (control.type === 's') return typeof value === 'string' ? { type: 's', value } : 'type-mismatch: select expects a string'
       if (typeof value !== 'number') return 'type-mismatch: select expects a number'
       return { type: control.type as 'i' | 'f', value }
@@ -161,7 +168,7 @@ export function holderArgs(widget: ValueHolder, value: PadValue, valsAt?: Target
     if (!Array.isArray(value) || value.length !== widget.fields.length) return { ok: false, reason: `type-mismatch: ${widget.id} expects ${String(widget.fields.length)} values` }
     const args: OscArg[] = []
     for (const [index, field] of widget.fields.entries()) {
-      const arg = scalarArg(field, value[index]!, valsAt?.(index))
+      const arg = scalarArg(field, value[index]!, valsAt === undefined ? undefined : () => valsAt(index))
       if (typeof arg === 'string') return { ok: false, reason: `${arg} (${widget.id}.${field.id})` }
       args.push(arg)
     }
@@ -176,14 +183,14 @@ export function holderArgs(widget: ValueHolder, value: PadValue, valsAt?: Target
     return { ok: true, args: (value as number[]).map(part => ({ type: 'f' as const, value: part })) }
   }
   if (Array.isArray(value)) return { ok: false, reason: `type-mismatch: ${widget.id} expects a single value` }
-  const arg = scalarArg(widget, value, valsAt?.(0))
+  const arg = scalarArg(widget, value, valsAt === undefined ? undefined : () => valsAt(0))
   return typeof arg === 'string' ? { ok: false, reason: `${arg} (${widget.id})` } : { ok: true, args: [arg] }
 }
 
 /** 表の欄の値を OSC の引数にする */
 export function columnArgs(column: PadTableColumn, value: PadValue, valsAt?: TargetValsAt): ArgsResult {
   if (Array.isArray(value)) return { ok: false, reason: `type-mismatch: ${column.id} expects a single value` }
-  const arg = scalarArg(column, value, valsAt?.(0))
+  const arg = scalarArg(column, value, valsAt === undefined ? undefined : () => valsAt(0))
   return typeof arg === 'string' ? { ok: false, reason: `${arg} (${column.id})` } : { ok: true, args: [arg] }
 }
 
@@ -198,7 +205,7 @@ function withinRange(value: number, min: number | undefined, max: number | undef
 }
 
 /** 受けた 1 つの引数を、操作の値として読む(エコーの表示用)。読めなければ undefined */
-function scalarValue(control: Control, arg: OscArg | undefined): PadValue | undefined {
+function scalarValue(control: Control, arg: OscArg | undefined, vals?: TargetVals): PadValue | undefined {
   if (arg === undefined) return undefined
   switch (control.kind) {
     case 'toggle':
@@ -212,11 +219,14 @@ function scalarValue(control: Control, arg: OscArg | undefined): PadValue | unde
     case 'select': {
       if ((arg.type !== 'i' && arg.type !== 'f' && arg.type !== 's') || arg.type !== control.type) return undefined
       const received = arg.value
-      const option = (control.options ?? []).find(candidate => arg.type === 'f' && typeof candidate.value === 'number'
+      // ターゲットの候補を取る選択は今の VALS も候補にして読む(f は float32 で往復するので、候補の値に寄せて画面の候補と合わせる)
+      const fromTarget = control.optionsFromTarget === true
+      const options = fromTarget && vals !== undefined ? withTargetOptions(control as PadControl, vals()).options ?? [] : control.options ?? []
+      const option = options.find(candidate => arg.type === 'f' && typeof candidate.value === 'number'
         ? Math.fround(candidate.value) === Math.fround(received as number)
         : candidate.value === received)
-      // ターゲットの候補を取る選択は、固定の候補に無い値も型が合えばそのまま読む(候補は実行時に変わる。D-179)
-      return option?.value ?? (control.optionsFromTarget === true ? received : undefined)
+      // 候補に無い値も型が合えばそのまま読む(候補は実行時に変わる。D-179)
+      return option?.value ?? (fromTarget ? received : undefined)
     }
     case 'text':
       return arg.type === 's' ? arg.value : undefined
@@ -225,12 +235,12 @@ function scalarValue(control: Control, arg: OscArg | undefined): PadValue | unde
   }
 }
 
-export function holderValue(widget: ValueHolder, args: readonly OscArg[]): PadValue | undefined {
+export function holderValue(widget: ValueHolder, args: readonly OscArg[], valsAt?: TargetValsAt): PadValue | undefined {
   if (widget.kind === 'composite') {
     if (args.length !== widget.fields.length) return undefined
     const values: (boolean | number | string)[] = []
     for (const [index, field] of widget.fields.entries()) {
-      const value = scalarValue(field, args[index])
+      const value = scalarValue(field, args[index], valsAt === undefined ? undefined : () => valsAt(index))
       if (value === undefined || Array.isArray(value)) return undefined
       values.push(value)
     }
@@ -247,7 +257,7 @@ export function holderValue(widget: ValueHolder, args: readonly OscArg[]): PadVa
     }
     return parts
   }
-  return args.length === 1 ? scalarValue(widget, args[0]) : undefined
+  return args.length === 1 ? scalarValue(widget, args[0], valsAt === undefined ? undefined : () => valsAt(0)) : undefined
 }
 
 // Unity の受け口(OscReceiver)は T / F を bool として受けるが、エコーでは i の 0 / 1 に直して返す(NormalizeForEcho)。
@@ -264,8 +274,8 @@ function holderEchoArgs(widget: ValueHolder, args: readonly OscArg[]): OscArg[] 
   return args.map(arg => echoArg(widget, arg))
 }
 
-function columnValue(column: PadTableColumn, args: readonly OscArg[]): PadValue | undefined {
-  return args.length === 1 ? scalarValue(column, args[0]) : undefined
+function columnValue(column: PadTableColumn, args: readonly OscArg[], valsAt?: TargetValsAt): PadValue | undefined {
+  return args.length === 1 ? scalarValue(column, args[0], valsAt === undefined ? undefined : () => valsAt(0)) : undefined
 }
 
 // 保持値とエコーを比べる。f は float32 で往復するので丸めて比べる
@@ -517,7 +527,7 @@ export function createPadValues(deps: {
       if (widgets !== undefined) {
         const owner = owners.get(address) ?? widgets[0]!
         const echoed = holderEchoArgs(owner, args)
-        const value = holderValue(owner, echoed)
+        const value = holderValue(owner, echoed, valsAt(address))
         for (const widget of widgets) result.widgets.push(value === undefined ? { widget: widget.id } : { widget: widget.id, value })
         const own = held.get(address)
         if (own !== undefined) {
@@ -534,7 +544,7 @@ export function createPadValues(deps: {
         const column = table.columns.find(candidate => candidate.address === rest.slice(slash + 1))
         if (column === undefined || !knownRow(table, key)) continue
         const echoed = args.map(arg => echoArg(column, arg))
-        const value = columnValue(column, echoed)
+        const value = columnValue(column, echoed, valsAt(address))
         result.rows.push(value === undefined ? { widget: table.id, key, column: column.id } : { widget: table.id, key, column: column.id, value })
         const own = cells.get(cellId(table.id, key, column.id))
         if (own !== undefined) {

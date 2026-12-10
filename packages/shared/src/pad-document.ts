@@ -501,6 +501,11 @@ const PadScalarValueSchema = z.union([z.boolean(), z.number().finite(), z.string
 export const PadValueSchema = z.union([PadScalarValueSchema, z.array(PadScalarValueSchema).max(PAD_DOCUMENT.MAX_FIELDS)])
 export type PadValue = z.infer<typeof PadValueSchema>
 
+/** 表の 1 マスのアドレス(/<表のアドレス>/<行のキー>/<欄のアドレス>。D-164)。ブリッジと SPA(ターゲットの候補を引く。D-179)が使う */
+export function padCellAddress(tableAddress: string, key: string, relative: string): string {
+  return `${tableAddress}/${key}/${relative}`
+}
+
 /**
  * ターゲットが持つ行(rows.source: target)のキー。OSCQuery の名前空間で表のアドレスの下にある子のノード(/member/<キー>/...。D-164)から、
  * 行のキーの規則に合う 1 段目を拾う。上限(UI で管理する行と同じ数)で切る。SPA が表に出す行とブリッジが全行のアクションを送る行が

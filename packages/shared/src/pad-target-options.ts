@@ -34,7 +34,7 @@ export function targetVals(palette: Iterable<TargetPaletteEntry>, address: strin
 }
 
 /** 1 つの値が、その型の選択の候補になれるか(候補の規則は文書の意味検証と同じものを当てる) */
-function fitsOption(type: PadControl['type'], value: number | string | boolean): value is number | string {
+export function fitsSelectOption(type: PadControl['type'], value: number | string | boolean): value is number | string {
   if (typeof value === 'boolean') return false
   return collectControlIssues({ kind: 'select', type, options: [{ value }] }, []).length === 0
 }
@@ -49,7 +49,7 @@ export function withTargetOptions<C extends PadControl>(control: C, vals: readon
   const seen = new Set(options.map(option => valueKey(option.value)))
   for (const value of vals) {
     if (options.length >= PAD_DOCUMENT.MAX_OPTIONS) break
-    if (!fitsOption(control.type, value) || seen.has(valueKey(value))) continue
+    if (!fitsSelectOption(control.type, value) || seen.has(valueKey(value))) continue
     seen.add(valueKey(value))
     options.push({ value })
   }

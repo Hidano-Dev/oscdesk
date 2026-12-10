@@ -5,7 +5,7 @@
 import type { ComponentChildren } from 'preact'
 import { useRef, useState } from 'preact/hooks'
 
-import type { PadCompositeWidget, PadDocument, PadTableWidget, PadValueWidget, PadWidget } from '@oscdesk/shared'
+import { padCellAddress, type PadCompositeWidget, type PadDocument, type PadTableWidget, type PadValueWidget, type PadWidget } from '@oscdesk/shared'
 
 import { ControlView, SliderControl, type Binding } from './pad-controls'
 import type { PadEditStore } from './pad-edit-store'
@@ -379,7 +379,7 @@ function TableRowView({ pad, table, rowKey, label, style }: { pad: PadStore; tab
           warn: (text) => pad.warn(text, 'error'),
         }
         // 欄の見出しが表示名を持つので、マスごとの表示名は出さない
-        return <div key={column.id} class="s-cell" data-column={column.id}><ControlView control={pad.withQueryOptions(column, `${table.address}/${rowKey}/${column.address}`, 0)} binding={binding} label="" /></div>
+        return <div key={column.id} class="s-cell" data-column={column.id}><ControlView control={pad.withQueryOptions(column, padCellAddress(table.address, rowKey, column.address), 0)} binding={binding} label="" /></div>
       })}
       {(rowActions.length > 0 || ui) && (
         <span class="s-inline">
