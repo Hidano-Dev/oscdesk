@@ -301,11 +301,21 @@ describe('column defaults while editing (HID-557)', () => {
     expect(refusal(withDefault, { op: 'pasteSettings', widget: 'mb', settings: pasted })).toContain('default is out of range')
   })
 
-  it('keeps a default that still fits and drops one an edit made stale, instead of refusing the edit', () => {
+  it('keeps a default that still fits and drops one a structural edit made stale, instead of refusing the edit', () => {
     expect(column(edit(withDefault, { op: 'setRange', widget: 'mb', part: { column: 'port' }, min: '1', max: '9000' })).default).toBe(7000)
-    const narrowed = edit(withDefault, { op: 'setRange', widget: 'mb', part: { column: 'port' }, min: '1', max: '10' })
-    expect(column(narrowed)).toMatchObject({ max: 10 })
-    expect(column(narrowed)).not.toHaveProperty('default')
+    const select: PadDocument = { ...withDefault, widgets: [{ ...withDefault.widgets[0]!, columns: [{ id: 'kind', kind: 'select', label: '', address: 'kind', type: 's', options: [{ value: 'a' }, { value: '1' }], default: 'a', resend: true }] } as PadWidget] }
+    const retyped = edit(select, { op: 'setValueType', widget: 'mb', part: { column: 'kind' }, type: 'i' })
+    expect(column(retyped)).toMatchObject({ type: 'i', options: [{ value: 1 }] })
+    expect(column(retyped)).not.toHaveProperty('default')
+  })
+
+  it('refuses a range or option keystroke that would make the default stale instead of dropping it (HID-561)', () => {
+    // 最大を 70000 にしようと 7 を打った途中の 1 打で初めの値を消さない
+    expect(refusal(withDefault, { op: 'setRange', widget: 'mb', part: { column: 'port' }, min: '1', max: '7' })).toBe('欄 port の初めの値(7000)が合わなくなります。先に初めの値を直すか外してください')
+    expect(column(edit(withDefault, { op: 'setRange', widget: 'mb', part: { column: 'port' }, min: '1', max: '70000' })).default).toBe(7000)
+    const select: PadDocument = { ...withDefault, widgets: [{ ...withDefault.widgets[0]!, columns: [{ id: 'kind', kind: 'select', label: '', address: 'kind', type: 's', options: [{ value: 'a' }, { value: 'b' }], default: 'a', resend: true }] } as PadWidget] }
+    expect(refusal(select, { op: 'setOption', widget: 'mb', part: { column: 'kind' }, index: 0, raw: 'ab' })).toContain('欄 kind の初めの値(a)が合わなくなります')
+    expect(column(edit(select, { op: 'setOption', widget: 'mb', part: { column: 'kind' }, index: 1, raw: 'c' })).default).toBe('a')
   })
 })
 

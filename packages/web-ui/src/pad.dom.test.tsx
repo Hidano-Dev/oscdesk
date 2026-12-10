@@ -253,9 +253,9 @@ describe('pad main screen: edit and palette (happy-dom)', () => {
     const lastEdit = () => sent('osc.padDocumentEdit').at(-1) as { requestId: string; edit: unknown }
     // トグルの欄は選ぶ欄(なし / オン / オフ)
     const toggleDefault = aside.querySelector<HTMLSelectElement>('select[aria-label="欄 active の初めの値"]')!
-    expect(toggleDefault.value).toBe('__unset__')
+    expect(toggleDefault.value).toBe('')
     act(() => {
-      toggleDefault.value = 'true'
+      toggleDefault.value = '0'
       toggleDefault.dispatchEvent(new Event('change', { bubbles: true }))
     })
     expect(lastEdit().edit).toEqual({ op: 'setColumnDefault', widget: 'members', column: 'active', raw: 'true' })
@@ -267,7 +267,7 @@ describe('pad main screen: edit and palette (happy-dom)', () => {
       columns: [{ ...members.columns[0]!, default: true }, { id: 'port', label: 'Port', address: 'port', kind: 'number', type: 'i', min: 1, max: 65535, resend: true }],
     }) } as typeof STAGE_PAD
     receive({ v: 1, type: 'osc.padDocumentEdited', requestId: lastEdit().requestId, result: { ok: true, pad: edited } })
-    expect(aside.querySelector<HTMLSelectElement>('select[aria-label="欄 active の初めの値"]')!.value).toBe('true')
+    expect(aside.querySelector<HTMLSelectElement>('select[aria-label="欄 active の初めの値"]')!.value).toBe('0')
     const portDefault = aside.querySelector<HTMLInputElement>('input[aria-label="欄 port の初めの値"]')!
     input(portDefault, '7000')
     expect(lastEdit().edit).toEqual({ op: 'setColumnDefault', widget: 'members', column: 'port', raw: '7000' })

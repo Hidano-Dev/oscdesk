@@ -488,33 +488,41 @@ function TableSettings({ edit, table }: { edit: PadEditStore; table: PadTableWid
 }
 
 /**
- * 欄の初めの値(HID-557・HID-561)。トグルと選択は選ぶ欄、数・文字は打つ欄で、空にすると外す。型と値域に合うかはブリッジが見る
+ * 欄の初めの値(HID-557・HID-561)。トグルと選択は選ぶ欄、数・文字は打つ欄で、空にすると外す(文字の欄の空文字は初めの値にできない)。
+ * 型と値域に合うかはブリッジが見る。選ぶ欄も入力欄の命令(editField)で送る: 構造の命令(edit)で送ると、答えを待つ間もほかの欄に
+ * 打てて(入力欄の命令なので formLocked にならない)、答えで欄を作り直すときに打っていた文字を消してしまう
  */
 function ColumnDefault({ edit, table, column }: { edit: PadEditStore; table: string; column: PadTableColumn }) {
-  const send = (raw: string | null) => ({ op: 'setColumnDefault', widget: table, column: column.id, raw }) as const
-  const unset = '__unset__'
+  const key = fieldKeyOf('setColumnDefault', table, partKeyOf({ column: column.id }))
+  const send = (raw: string | null) => edit.editField({ op: 'setColumnDefault', widget: table, column: column.id, raw })
   if (column.kind === 'toggle' || column.kind === 'select') {
-    const choices = column.kind === 'toggle'
-      ? [{ value: 'true', label: 'オン' }, { value: 'false', label: 'オフ' }]
-      : column.options.map(option => ({ value: editText(option.value), label: option.label ?? editText(option.value) }))
-    const drawn = column.default === undefined ? unset : editText(typeof column.default === 'boolean' ? String(column.default) : column.default)
+    // 選ぶ欄の値は添字にする(候補の値そのものを使うと、「なし」の値と同じ文字列の候補を区別できない)
+    const raws = column.kind === 'toggle'
+      ? [{ raw: 'true', label: 'オン', value: true as boolean | number | string }, { raw: 'false', label: 'オフ', value: false as boolean | number | string }]
+      : column.options.map(option => ({ raw: editText(option.value), label: option.label ?? editText(option.value), value: option.value as boolean | number | string }))
+    const index = raws.findIndex(choice => choice.value === column.default)
+    const drawn = index < 0 ? '' : String(index)
+    const error = edit.fieldErrors.value.get(key)
     return (
       <Row name="初めの値">
-        <select aria-label={`欄 ${column.id} の初めの値`} value={drawn} disabled={edit.formLocked.value} onChange={(event) => {
-          const picked = pickAndRevert(event.currentTarget, drawn)
-          edit.edit(send(picked === unset ? null : picked))
-        }}>
-          <option value={unset}>なし</option>
-          {choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-        </select>
+        <span class="field">
+          <select aria-label={`欄 ${column.id} の初めの値`} value={drawn} disabled={edit.formLocked.value} aria-invalid={error !== undefined} onChange={(event) => {
+            const picked = pickAndRevert(event.currentTarget, drawn)
+            send(picked === '' ? null : raws[Number(picked)]!.raw)
+          }}>
+            <option value="">なし</option>
+            {raws.map((choice, at) => <option key={at} value={String(at)}>{choice.label}</option>)}
+          </select>
+          {error !== undefined && <span class="caption negative field-error">{error}</span>}
+        </span>
       </Row>
     )
   }
   const initial = column.default === undefined ? '' : editText(column.default as number | string)
   return (
     <Row name="初めの値">
-      <TextField edit={edit} errorKey={fieldKeyOf('setColumnDefault', table, partKeyOf({ column: column.id }))} initial={initial} label={`欄 ${column.id} の初めの値`} placeholder="なし(行を足すときに送らない)"
-        onInput={(text) => edit.editField(send(text === '' ? null : text))} />
+      <TextField edit={edit} errorKey={key} initial={initial} label={`欄 ${column.id} の初めの値`} placeholder="なし(行を足すときに送らない)"
+        onInput={(text) => send(text === '' ? null : text)} />
     </Row>
   )
 }

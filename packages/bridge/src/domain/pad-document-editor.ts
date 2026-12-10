@@ -73,24 +73,40 @@ export function applyPadDocumentEdit(draft: unknown, edit: PadDocumentEdit): Pad
     throw error
   }
   // 設定の貼り付けは欄の初めの値ごと持ち込むので、合わなければ外さずに断る(PR #191 のレビュー)
-  return validate(edit.op === 'pasteSettings' ? candidate : withoutStaleDefaults(base.data, candidate))
+  if (edit.op === 'pasteSettings') return validate(candidate)
+  // 範囲・候補の値は打つたびに届く入力欄の命令なので、途中の 1 打(最大を 70000 にしようと 7 を打った等)で初めの値を外すと、
+  // 打ち終えても戻らずに黙って消える。外さずに理由を返し、欄の下に出す(HID-561)
+  if (edit.op === 'setRange' || edit.op === 'setOption') {
+    const stale = staleDefaults(base.data, candidate)[0]
+    if (stale !== undefined) return { ok: false, detail: `欄 ${stale.id} の初めの値(${String(stale.default)})が合わなくなります。先に初めの値を直すか外してください` }
+    return validate(candidate)
+  }
+  return validate(withoutStaleDefaults(base.data, candidate))
 }
 
-/**
- * 欄の型・値域・候補を変えて合わなくなった初めの値(HID-557)を外す。外さないと、型を i から f に変える・範囲を狭めるだけの
- * 編集が「パッドとして不正」で断られ、先に初めの値を外す(HID-561 の setColumnDefault)ひと手間が要る。外すのは編集の前から同じ表・同じ欄に
- * 同じ値であったものだけ(設定の貼り付けは対象にしない。持ち込んだ合わない初めの値は、黙って消さずに検証で断る)
- */
-function withoutStaleDefaults(before: PadDocument, pad: PadDocument): PadDocument {
+/** 編集の前から同じ表・同じ欄に同じ値であった初めの値のうち、編集で欄に合わなくなったもの */
+function staleDefaults(before: PadDocument, pad: PadDocument): PadTableColumn[] {
+  const stale: PadTableColumn[] = []
   for (const widget of pad.widgets) {
     if (widget.kind !== 'table') continue
     const previous = before.widgets.find(candidate => candidate.id === widget.id)
     for (const column of widget.columns) {
       if (column.default === undefined || padColumnDefaultProblem(column) === null) continue
       const earlier = previous?.kind === 'table' ? previous.columns.find(candidate => candidate.id === column.id) : undefined
-      if (earlier !== undefined && earlier.default === column.default) delete column.default
+      if (earlier !== undefined && earlier.default === column.default) stale.push(column)
     }
   }
+  return stale
+}
+
+/**
+ * 欄の型・候補を変える構造の命令(値の型・候補を消す など)で合わなくなった初めの値(HID-557)を外す。外さないと、型を変えるだけの
+ * 編集が「パッドとして不正」で断られる。構造の命令の答えで Inspector は作業コピーから作り直されるので、外したことは欄に映る。
+ * 外すのは編集の前から同じ表・同じ欄に同じ値であったものだけ(設定の貼り付けは対象にしない。持ち込んだ合わない初めの値は、
+ * 黙って消さずに検証で断る)。打つたびに届く範囲・候補の値の命令は外さずに断る(applyPadDocumentEdit。HID-561)
+ */
+function withoutStaleDefaults(before: PadDocument, pad: PadDocument): PadDocument {
+  for (const column of staleDefaults(before, pad)) delete column.default
   return pad
 }
 
@@ -691,7 +707,7 @@ function setColumnDefault(column: PadTableColumn, raw: string | null): void {
       break
     case 'text':
       value = parseArgValue('s', raw) as string
-      if (column.maxLength !== undefined && value.length > column.maxLength) throw new PadEditError(`初めの値は ${String(column.maxLength)} 文字までです`)
+      if (value.length > (column.maxLength ?? PAD_DOCUMENT.MAX_STRING_CHARS)) throw new PadEditError(`初めの値は ${String(column.maxLength ?? PAD_DOCUMENT.MAX_STRING_CHARS)} 文字までです`)
       break
   }
   const changed = { ...column, default: value } as PadTableColumn
