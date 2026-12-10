@@ -370,8 +370,19 @@ export function createPadValues(): PadValues {
     const widget = widgetsById.get(id)
     return widget?.kind === 'table' ? widget : undefined
   }
-  const knownRow = (table: PadTableWidget, key: string) =>
-    isRowKey(key) && (table.rows.source !== 'ui' || table.rows.keys.some(row => row.key === key))
+  // UI で管理する行のキーの索引(表の文書ごと。文書は採用し直すと別のオブジェクトになる)。行を線形に探すと、保存の送信待ちを
+  // 抱えた同期の段ごとに 1,000 行 × 16 欄の表で数百万回の比較になる(PR #196 のレビュー)
+  const rowKeySets = new WeakMap<PadTableWidget, Set<string>>()
+  const knownRow = (table: PadTableWidget, key: string) => {
+    if (!isRowKey(key)) return false
+    if (table.rows.source !== 'ui') return true
+    let keys = rowKeySets.get(table)
+    if (keys === undefined) {
+      keys = new Set(table.rows.keys.map(row => row.key))
+      rowKeySets.set(table, keys)
+    }
+    return keys.has(key)
+  }
 
   // 持ち主の値を、同じアドレスの部品すべての値として載せる
   const widgetEntries = (address: string, value: PadValue) =>
