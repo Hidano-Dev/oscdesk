@@ -22,6 +22,20 @@ const PAD: OscPad = {
   ],
 }
 
+// 一時フォルダのファイルシステムが大文字小文字を区別するか(HID-575)。テストの保管先は
+// os.tmpdir() の下に作るので、同じ場所で調べる。区別しない(Windows の NTFS・macOS の既定)と
+// `Live.json` と `live.json` が同じファイルになり、区別する前提のテストが成り立たない
+function tmpdirIsCaseSensitive(): boolean {
+  const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'oscdesk-case-'))
+  try {
+    fs.writeFileSync(path.join(probe, 'CaseProbe'), '')
+    return !fs.existsSync(path.join(probe, 'caseprobe'))
+  } finally {
+    fs.rmSync(probe, { recursive: true, force: true })
+  }
+}
+const CASE_SENSITIVE_TMPDIR = tmpdirIsCaseSensitive()
+
 let dir: string
 
 beforeEach(() => {
@@ -1061,7 +1075,9 @@ describe('deleting a saved pad (HID-568・D-185)', () => {
     expect(manager.exportProject()).toBeNull()
   })
 
-  it('keeps a pad with another case adopted when it has its own file (case-sensitive file systems)', () => {
+  // 区別しないファイルシステムでは `live` を消すと `Live` のファイルも消える。その場合の
+  // 正しい結果(採用を外す)は上の PR #201 のテストが小文字にする保管先で確かめている
+  it.skipIf(!CASE_SENSITIVE_TMPDIR)('keeps a pad with another case adopted when it has its own file (case-sensitive file systems)', () => {
     const { manager, publish, store } = setupV2()
     manager.handleUiFrame({ v: 1, type: 'osc.padSave', name: 'Live', pad: V2 }, 'c1')
     publish.mockClear()
