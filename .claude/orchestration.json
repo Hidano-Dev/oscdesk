@@ -28,7 +28,7 @@
       "retrigger_comment": "@codex review"
     },
     "wait_minutes": 60,
-    "provider": "action"
+    "provider": "app"
   },
   "worker": {
     "max_candidates": 5,
