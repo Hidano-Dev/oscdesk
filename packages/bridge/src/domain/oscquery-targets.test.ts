@@ -229,16 +229,25 @@ describe('createOscQueryTargets', () => {
     expect(made.timers.map(timer => timer.ms).filter(ms => ms !== 100)).toEqual([1_000])
     made.fire(1_000)
     await made.settle()
-    // 読めなかった元のアドレスは覚えていないので、戻らずに移った先を読み直す
+    // 次の再試行は、離れたアドレスへ戻らずに移った先を読み直す。続けて読めなければ、間隔を待って離れたアドレスへも戻ってみる
     expect(made.fetches).toEqual(['192.168.1.20:9100?HOST_INFO', '192.168.1.21:9100?HOST_INFO', '192.168.1.21:9100?HOST_INFO'])
     expect(made.timers.map(timer => timer.ms).filter(ms => ms !== 100)).toEqual([2_000])
-    alive = true
     made.fire(2_000)
     await made.settle()
-    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.21', oscPort: 9000, status: 'ready', error: null })
+    expect(made.fetches.at(-1)).toBe('192.168.1.20:9100?HOST_INFO')
+    expect(made.last().targets[0]!.palette).toHaveLength(2)
+    expect(made.timers.map(timer => timer.ms).filter(ms => ms !== 100)).toEqual([4_000])
+    made.fire(4_000)
+    await made.settle()
+    expect(made.fetches.at(-1)).toBe('192.168.1.21:9100?HOST_INFO')
+    expect(made.timers.map(timer => timer.ms).filter(ms => ms !== 100)).toEqual([8_000])
+    alive = true
+    made.fire(8_000)
+    await made.settle()
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.20', oscPort: 9000, status: 'ready', error: null })
   })
 
-  it('forgets the address it left, so one failed read at the new address does not send it back (D-187)', async () => {
+  it('does not go back to the address it left after one failed read at the new address (D-187)', async () => {
     const made = setup()
     const dead = new Set<string>()
     made.client.read = vi.fn(async (host: string, port: number, query: 'HOST_INFO' | null): Promise<OscQueryFetchResult> => {
@@ -270,6 +279,35 @@ describe('createOscQueryTargets', () => {
     made.fire(1_000)
     await made.settle()
     expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.21', status: 'ready', error: null })
+  })
+
+  it('returns to the address it left when that one recovers and the new one stays unreadable (PR #212 review. D-187)', async () => {
+    const made = setup()
+    // .21 の NIC は mDNS には答えるが HTTP を通さない。.20 は 1 回だけ読めない
+    const dead = new Set<string>(['192.168.1.21'])
+    made.client.read = vi.fn(async (host: string, port: number, query: 'HOST_INFO' | null): Promise<OscQueryFetchResult> => {
+      made.fetches.push(`${host}:${String(port)}${query === null ? '' : '?HOST_INFO'}`)
+      if (dead.has(host)) throw new Error('connect ETIMEDOUT')
+      return { kind: 'json', value: query === 'HOST_INFO' ? HOST_INFO : NAMESPACE }
+    })
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
+    await made.settle()
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.21', port: 9100 })
+    made.fire(100)
+    await made.settle()
+    dead.add('192.168.1.20')
+    made.targets.handleUiFrame({ v: 1, type: 'osc.queryRefresh' }, 'c1')
+    made.fire(100)
+    await made.settle()
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.21', oscPort: null })
+    // .20 が直る。発見は同じ答えを知らせ直さないので、告知は届かない。再試行だけで元のアドレスへ戻り、送り先も戻る
+    dead.delete('192.168.1.20')
+    made.fire(1_000)
+    await made.settle()
+    made.fire(2_000)
+    await made.settle()
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.20', oscPort: 9000, status: 'ready', error: null })
+    expect(made.targets.destinations()).toEqual([{ host: '192.168.1.20', oscPort: 9000, name: 'Unity' }])
   })
 
   it('does not move when the target answered but its content is unusable (the same on every NIC. D-187)', async () => {

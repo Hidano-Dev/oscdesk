@@ -131,6 +131,11 @@ interface TargetState {
    * 別の送信元から答える。今のエンドポイントが読めなくなったときだけ、ここから選んで移る
    */
   alternates: { host: string; httpPort: number }[]
+  /**
+   * 読めずに離れたエンドポイント(離れた順)。告知された移る先(alternates)と分けて持つ: 離れた先へは、今のエンドポイントが
+   * 続けて読めないときだけ、再試行の間隔を待って戻る(1 回の失敗では戻らない。抜いた NIC のアドレスかもしれないため)
+   */
+  left: { host: string; httpPort: number }[]
   /** 続けて読めなかった回数(読めたら 0)。最初の失敗ではすぐ別のエンドポイントへ移り、その後は再試行の間隔を待つ */
   failures: number
   /** 最後の読み込みが、届かない・答えないで失敗した(読めた・中身が使えない失敗なら false)。true の間だけ別のエンドポイントへ移る */
@@ -308,16 +313,19 @@ export function createOscQueryTargets(deps: {
   /**
    * 覚えている別のエンドポイントへ移る(D-187)。移ったら true。候補(palette)は残す: 同じインスタンスの別のアドレスなので、
    * 読めるまでの間に画面の行を消さない(読めたら差し替わる)。送り先(OSC_PORT)・起動 ID・監視は旧エンドポイントのものなので捨てる
-   * (旧の OSC_PORT を新しいアドレスと組み合わせて送らない)。元のエンドポイントは覚えない: 読めなかったアドレスを覚えていると、
-   * 移った先の一時的な失敗 1 回で、抜いた NIC のアドレスへ戻ってしまう。元のアドレスが生きていれば、発見がまた知らせる
-   * (起動の告知か、移った先が答えなくなったときの知らせ直し)
+   * (旧の OSC_PORT を新しいアドレスと組み合わせて送らない)。移る先は告知されたもの(alternates)が先で、includeLeft のときだけ
+   * 読めずに離れたもの(left)も使う。離れたエンドポイントは left に覚える: 忘れると、離れた方が直って移った先が読めないままの
+   * とき、発見は同じ答えを知らせ直さないので戻れなくなる(PR #212 のレビュー)
    */
-  const moveToAlternate = (target: TargetState): boolean => {
-    const next = target.alternates.find(entry => deps.isAllowedHost(entry.host)
-      && ![...targets.values()].some(other => other !== target && other.host === entry.host && other.httpPort === entry.httpPort))
+  const moveToAlternate = (target: TargetState, includeLeft: boolean): boolean => {
+    const usable = (entry: { host: string; httpPort: number }) => deps.isAllowedHost(entry.host)
+      && ![...targets.values()].some(other => other !== target && other.host === entry.host && other.httpPort === entry.httpPort)
+    const next = target.alternates.find(usable) ?? (includeLeft ? target.left.find(usable) : undefined)
     if (next === undefined) return false
     const previous = { host: target.host, httpPort: target.httpPort }
-    target.alternates = target.alternates.filter(entry => entry !== next)
+    const isNext = (entry: { host: string; httpPort: number }) => entry.host === next.host && entry.httpPort === next.httpPort
+    target.alternates = target.alternates.filter(entry => !isNext(entry))
+    target.left = [...target.left.filter(entry => !isNext(entry)), previous].slice(-MAX_ALTERNATE_ENDPOINTS)
     target.unverified = true
     invalidate(target, 'endpoint changed')
     stopWatch(target)
@@ -338,8 +346,9 @@ export function createOscQueryTargets(deps: {
     target.retryTimer = setTimeoutFn(() => {
       target.retryTimer = null
       if (!isCurrent(target)) return
-      // 読めないままなら、まだ試していない別のエンドポイントを試す(間隔はこの再試行の倍々のまま)
-      if (target.movable) moveToAlternate(target)
+      // 読めないままなら、告知された別のエンドポイントを試す。今のエンドポイントが続けて読めなければ、前に離れたエンドポイントへも
+      // 戻ってみる(間隔はこの再試行の倍々のまま。1〜2 回の失敗では戻らず、今のエンドポイントを読み直す)
+      if (target.movable) moveToAlternate(target, target.failures >= RETURN_AFTER_FAILURES)
       void load(target)
     }, delay)
   }
@@ -487,7 +496,7 @@ export function createOscQueryTargets(deps: {
       target.movable = !(cause instanceof OscQueryContentError)
       // 最初の失敗で、同じインスタンスの別のエンドポイントを覚えていればすぐ移って読む(NIC を抜いた・別のポートで起動し直した)。
       // そこも読めなければ、以降は再試行の間隔を待ってから順に試す(読めないエンドポイントの間を休みなく行き来しない)
-      if (target.movable && target.failures === 1 && moveToAlternate(target)) {
+      if (target.movable && target.failures === 1 && moveToAlternate(target, false)) {
         void load(target)
       } else {
         publish()
@@ -536,7 +545,7 @@ export function createOscQueryTargets(deps: {
       id, source, host, httpPort, name, oscPort: null, bootId: null, status: 'loading', error: null, fetchedAt: null,
       palette: [], unsupported: [], descriptions: [], dropped: 0, watch: null, pathEvents: false, abort: null, generation: 0,
       refreshTimer: null, retryTimer: null, httpRetryMs: baseRetryMs, watchTimer: null, watchRetryMs: baseRetryMs, hostInfo: null, paletteBytes: 0, instances: new Set(),
-      alternates: [], failures: 0, unverified: false, movable: false,
+      alternates: [], left: [], failures: 0, unverified: false, movable: false,
     }
     targets.set(id, target)
     logInfo('(INFO, BRIDGE)', `OSCQuery target ${id} at ${host}:${String(httpPort)} (${source}).`)
@@ -550,6 +559,7 @@ export function createOscQueryTargets(deps: {
     for (const instance of target.instances) if (owner.get(instance) === target) owner.delete(instance)
     target.instances.clear()
     target.alternates = []
+    target.left = []
     invalidate(target, 'removed')
     clearTimer(target, 'refreshTimer')
     clearTimer(target, 'retryTimer')
@@ -596,11 +606,13 @@ export function createOscQueryTargets(deps: {
             { host: service.host, httpPort: service.port },
             ...current.alternates.filter(entry => entry.host !== service.host || entry.httpPort !== service.port),
           ].slice(0, MAX_ALTERNATE_ENDPOINTS)
+          // 告知されたのだから、読めずに離れたエンドポイントとしては忘れる(告知された移る先として扱う)
+          current.left = current.left.filter(entry => entry.host !== service.host || entry.httpPort !== service.port)
           if (current.movable && !current.unverified) {
             // 今のエンドポイントは届かない・答えない(DHCP でアドレスが変わった・再起動で別のポートになった)。待たずに移る。
             // 待っていた再試行は捨て、間隔も最初に戻す(告知されたばかりのエンドポイントを、延びた間隔で待たせない)
             clearTimer(current, 'retryTimer')
-            if (moveToAlternate(current)) current.httpRetryMs = baseRetryMs
+            if (moveToAlternate(current, false)) current.httpRetryMs = baseRetryMs
           }
           // 読めているつもりの今のエンドポイントも読み直して確かめる(本当に移っていたら読めず、そこで移る)
           scheduleRefresh(current)
@@ -698,3 +710,5 @@ const MAX_TARGETS_PER_HOST = 8
 const MAX_INSTANCES_PER_TARGET = 16
 // 1 つのターゲットが覚える、移る先のエンドポイントの数(NIC の枚数には十分で、告知し放題にならない数)
 const MAX_ALTERNATE_ENDPOINTS = 4
+// 今のエンドポイントが続けてこの回数読めなければ、前に読めずに離れたエンドポイントへも戻ってみる
+const RETURN_AFTER_FAILURES = 3
