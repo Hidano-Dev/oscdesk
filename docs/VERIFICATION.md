@@ -1308,3 +1308,15 @@ node packages/mock-unity/dist/mock-unity.js --listen-port 7090 --reply-host 127.
 1. ブリッジを起動し、SPA でターゲットが持つ行の表(またはパレットの候補)を出したまま 2 分ほど置く(mDNS の問い合わせは 30 秒ごと)。**期待**: 画面が暗転せず、表の行が作り直されない。起動ウィンドウの `OSCQuery target <名前> at <アドレス>:<ポート> (mdns).` は 1 回だけで、`moved from` の行は出ない。WebSocket クライアントで見ると、`osc.queryTargets` のそのターゲットの `host` は変わらず、`palette` が空のフレームも届かない
 2. ターゲットの PC で、ブリッジが使っている方(手順 1 の行のアドレス)の NIC を抜く(または無効にする)。**期待**: `(WARN, BRIDGE) OSCQuery target <名前> could not be read: …` の後に `(INFO, BRIDGE) OSCQuery target <名前> moved from <抜いたアドレス> to <もう 1 つのアドレス>.` が出て、`status: "ready"`・`error: null` に戻る。その間も `palette` は残る(`PATH_*` に対応しないターゲットでは、抜いてから最長で 2 分ほどかかる。「探し直す」を押せばすぐ確かめる)
 3. NIC を戻す。**期待**: 移った先のアドレスのまま使い続け、元のアドレスへは戻らない(読めている間は移らない)
+
+## HID-652: 同じインスタンス名を名乗る 2 台を、別のターゲットとして並べる(D-188)
+
+自動テスト: `packages/bridge/src/domain/oscquery-targets.test.ts`(`D-188` の付いたテスト。起動 ID が違う 2 つのアドレス・NIC が複数ある 1 台・起動し直しの途中・起動 ID を出さないターゲット・片方が消えたとき)、`packages/bridge/src/adapters/mdns-discovery.test.ts`(`D-188` の付いたテスト。答えなくなった送信元だけを知らせる・削除の告知は送信元だけを消す)。同じインスタンス名を 2 つの送信元から告知するには PC が 2 台要るので、自動テストは偽の読み込みと告知の呼び出しで確かめている。**認証が無いため信頼できる LAN 内でのみ試すこと。インターネットや信頼できないネットワークへ公開しない。**
+
+用意するもの: 同じ OSCQuery のターゲット(Unity の受け口の同じビルドか、mock-unity を同じ `--oscquery-port 7100 --mdns` で起動したもの)を動かす PC 2 台と、ブリッジの PC。ネットワークのタブの「ターゲットがいる範囲」は、2 台のアドレスが入る範囲にしておく。
+
+1. 2 台でターゲットを起動してから、ブリッジを起動する。**期待**: 起動ウィンドウに `OSCQuery target <名前> at <1 台目のアドレス>:<ポート> (mdns).` と `OSCQuery target <名前>#2 at <2 台目のアドレス>:<ポート> (mdns).`、続けて `… announces the same instance name as <名前> but is another app (boot id differs).` が出る。SPA のパレットに 2 台の候補が並び、送信先のタブに 2 台とも見つかった端末として並ぶ。WebSocket クライアントで見ると、`osc.queryTargets` に `id` が `<名前>` と `<名前>#2` のターゲットがあり、`host` と `bootId` が違う
+2. そのまま 2 分ほど置く(mDNS の問い合わせは 30 秒ごと)。**期待**: 2 つのターゲットの `host` は変わらず、`moved from` の行は出ない。`palette` が空のフレームも届かない
+3. 2 台目のターゲットを終了する。**期待**: `OSCQuery target <名前>#2 went away.` が出て、2 台目だけが消える。1 台目のターゲットは `status: "ready"` のままで、読み直しも起きない(終了が削除の告知を出さないときは、最長で 2 分ほどかかる)
+4. 2 台目のターゲットを起動し直す。**期待**: また 2 つ並ぶ(2 台目の `bootId` は新しい値)
+5. NIC が 2 枚ある PC 1 台だけでも確かめる(HID-651 の手順 1)。**期待**: ターゲットは 1 つのままで、`#2` は現れない

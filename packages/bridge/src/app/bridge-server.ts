@@ -388,7 +388,7 @@ export async function startBridgeServer(options: {
         ...(mdnsOverride === null ? {} : { port: mdnsOverride.port }),
         queryIntervalMs: oscQueryConfig.queryIntervalMs,
         onFound: service => activeOscQuery.serviceFound(service),
-        onLost: instance => activeOscQuery.serviceLost(instance),
+        onLost: (instance, endpoint) => activeOscQuery.serviceLost(instance, endpoint),
         onStateChanged: () => activeOscQuery.publish(),
         logWarn,
       })

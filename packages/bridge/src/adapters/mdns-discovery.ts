@@ -39,8 +39,9 @@ const ANSWER_WINDOW_MS = 1_000
 // 開けなかった NIC を query() で作り直すまでの最短の間。osc.queryRefresh は 1 秒に 1 回まで届くので、塞がれた NIC の
 // 警告とソケットの作り直しがそのたびに出ないようにする
 const RETRY_FAILED_MS = 30_000
-// 1 つのインスタンスについて覚える送信元の数(NIC の枚数には十分で、送信元を変え続ける 1 台に表を膨らませない数)
-const MAX_ENDPOINTS_PER_INSTANCE = 8
+// 1 つのインスタンスについて覚える送信元の数(NIC の枚数と、同じインスタンス名を名乗る PC の台数には十分で、送信元を変え続ける
+// 1 台に表を膨らませない数。D-188)
+const MAX_ENDPOINTS_PER_INSTANCE = 16
 
 export function startMdnsDiscovery(options: {
   /**
@@ -52,7 +53,11 @@ export function startMdnsDiscovery(options: {
   port?: number
   queryIntervalMs: number
   onFound: (service: DiscoveredService) => void
-  onLost: (instance: string) => void
+  /**
+   * 答えなくなった。endpoint が無ければインスタンスごと(覚えているどの送信元も答えない)、あればその送信元だけ(同じインスタンス名の
+   * ほかの送信元は答えている。NIC を抜いた 1 台か、同じインスタンス名を名乗る 2 台の片方。D-188)
+   */
+  onLost: (instance: string, endpoint?: DiscoveredService) => void
   onStateChanged?: () => void
   now?: () => number
   logWarn?: (...args: unknown[]) => void
@@ -94,8 +99,7 @@ export function startMdnsDiscovery(options: {
       const instance = instanceName(fullName)
       if (instance === null) continue
       if (record.ttl === 0) {
-        // 削除の告知(goodbye)
-        if (seen.delete(instance)) options.onLost(instance)
+        goodbye(instance, rinfo.address)
         continue
       }
       const srv = records.find(entry => entry.type === 'SRV' && entry.name.toLowerCase() === fullName.toLowerCase())
@@ -114,11 +118,33 @@ export function startMdnsDiscovery(options: {
       const data = record.data as { port?: unknown; target?: unknown } | undefined
       if (instance === null || typeof data?.port !== 'number' || records.some(entry => entry.type === 'PTR' && entry.data === record.name)) continue
       if (record.ttl === 0) {
-        if (seen.delete(instance)) options.onLost(instance)
+        goodbye(instance, rinfo.address)
         continue
       }
       found({ instance, host: rinfo.address, port: data.port })
     }
+  }
+
+  // 削除の告知(goodbye)。消すのは告知の送信元のエンドポイントだけ: 同じインスタンス名を 2 台が名乗っていると、片方の終了で
+  // もう片方まで消して見つけ直すことになる(候補を捨てて読み直す。D-188)。NIC が複数ある 1 台は NIC ごとに告知するので、
+  // 最後の 1 つでインスタンスごと消える。覚えていない送信元からの告知は何も消さない
+  const goodbye = (instance: string, address: string) => {
+    const entry = seen.get(instance)
+    if (entry === undefined) return
+    const gone = [...entry.endpoints].filter(([, endpoint]) => endpoint.service.host === address)
+    for (const [key] of gone) entry.endpoints.delete(key)
+    forget(instance, entry, gone.map(([, endpoint]) => endpoint.service))
+  }
+
+  /** エンドポイントを忘れた後の知らせ。全部忘れたらインスタンスごと、一部ならそのエンドポイントだけ */
+  const forget = (instance: string, entry: Seen, gone: readonly DiscoveredService[]) => {
+    if (gone.length === 0) return
+    if (entry.endpoints.size === 0) {
+      seen.delete(instance)
+      options.onLost(instance)
+      return
+    }
+    for (const service of gone) options.onLost(instance, service)
   }
 
   // 知らせるのは、そのインスタンスで初めて見るエンドポイント(送信元とポート)・こちらの問い合わせと関係なく届いた(起動の告知)
@@ -135,14 +161,12 @@ export function startMdnsDiscovery(options: {
     }
     const key = `${service.host}:${String(service.port)}`
     const previous = entry.endpoints.get(key)
-    // 入れ直して、並びを「最後に答えた順」に保つ(上限で落とすのは最も古いもの、renotify で最後に知らせるのは最も新しいもの)
+    // 覚える数を超える送信元は受け付けない(覚えている送信元が答えなくなって空くまで)。古いものを落として入れ替えると、
+    // 同じインスタンス名を名乗る PC が上限より多いとき、答えるたびに互いを落とし合って、問い合わせのたびに知らせ直す(D-188)
+    if (previous === undefined && entry.endpoints.size >= MAX_ENDPOINTS_PER_INSTANCE) return
+    // 入れ直して、並びを「最後に答えた順」に保つ(renotify で最後に知らせるのは最も新しいもの)
     entry.endpoints.delete(key)
     entry.endpoints.set(key, { service, lastSeen: at })
-    while (entry.endpoints.size > MAX_ENDPOINTS_PER_INSTANCE) {
-      const oldest = entry.endpoints.keys().next()
-      if (oldest.done === true) break
-      entry.endpoints.delete(oldest.value)
-    }
     const unsolicited = at - lastQueryAt > ANSWER_WINDOW_MS && at - (previous?.lastSeen ?? 0) > ANSWER_WINDOW_MS
     if (previous === undefined || unsolicited) options.onFound(service)
   }
@@ -212,23 +236,16 @@ export function startMdnsDiscovery(options: {
   const timer = setInterval(() => {
     const cutoff = now() - options.queryIntervalMs * 3
     for (const [instance, entry] of [...seen]) {
-      let expired = false
+      // 送信元の 1 つだけが答えなくなった(NIC を抜いた・アドレスが変わった・同じ名前の 2 台の片方が止まった)ときは、その
+      // エンドポイントを知らせる。受け取る側が、使っているアドレスなら読み直して確かめ、読めなければ移るか消す(D-187・D-188)
+      const expired: DiscoveredService[] = []
       for (const [key, endpoint] of [...entry.endpoints]) {
         if (endpoint.lastSeen < cutoff) {
           entry.endpoints.delete(key)
-          expired = true
+          expired.push(endpoint.service)
         }
       }
-      if (!expired) continue
-      if (entry.endpoints.size === 0) {
-        seen.delete(instance)
-        options.onLost(instance)
-        continue
-      }
-      // 送信元の 1 つだけが答えなくなった(NIC を抜いた・アドレスが変わった)。まだ答えているエンドポイントを知らせ直し、
-      // 受け取る側が、使っているアドレスが生きているかを確かめられるようにする(消えた方を使っていたら移る。D-187)
-      const alive = [...entry.endpoints.values()].at(-1)
-      if (alive !== undefined) options.onFound(alive.service)
+      forget(instance, entry, expired)
     }
     // NIC の増減を見てから問い合わせる(新しく開いたソケットは ready で自分から問い合わせる)
     refreshInterfaces()
