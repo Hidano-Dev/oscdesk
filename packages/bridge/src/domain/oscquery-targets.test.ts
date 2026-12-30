@@ -562,6 +562,131 @@ describe('createOscQueryTargets', () => {
     expect(made.rows()).toEqual([['Unity:9100', '192.168.1.21', 'boot-a', 'ready']])
   })
 
+  it('lists a multi-NIC PC once when it shares its instance name with another PC (D-188)', async () => {
+    const made = setupBoots(new Map([['192.168.1.20', 'boot-a'], ['192.168.1.30', 'boot-b'], ['192.168.1.31', 'boot-b']]))
+    made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.20', port: 9100 })
+    await made.settle()
+    // 2 台目が 2 つの NIC から続けて告知する。2 つを同時に確かめても、2 台目は 1 つだけ並ぶ
+    made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.30', port: 9100 })
+    made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.31', port: 9100 })
+    made.fire(100)
+    await made.settle()
+    expect(made.rows()).toEqual([['Unity:9100', '192.168.1.20', 'boot-a', 'ready'], ['Unity:9100#2', '192.168.1.30', 'boot-b', 'ready']])
+    expect(made.targets.destinations()).toHaveLength(2)
+    // 2 台目が終了する: 使っているアドレス、もう 1 つのアドレスの順に消える。移る先が尽きたら 2 台目のターゲットも消える
+    made.targets.serviceLost('Unity:9100', { host: '192.168.1.30', port: 9100 })
+    made.targets.serviceLost('Unity:9100', { host: '192.168.1.31', port: 9100 })
+    expect(made.rows()).toEqual([['Unity:9100', '192.168.1.20', 'boot-a', 'ready']])
+  })
+
+  it('checks an address again later when it could not be read at the announcement (D-188)', async () => {
+    const boots = new Map<string, string | null>([['192.168.1.20', 'boot-a']])
+    const made = setupBoots(boots)
+    made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.20', port: 9100 })
+    await made.settle()
+    // 2 台目は mDNS に答え始めたが、HTTP はまだ答えない。発見は同じ答えを知らせ直さないので、間を置いて確かめ直す
+    made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.30', port: 9100 })
+    made.fire(100)
+    await made.settle()
+    expect(made.rows()).toEqual([['Unity:9100', '192.168.1.20', 'boot-a', 'ready']])
+    expect(made.timers.map(timer => timer.ms)).toEqual([30_000])
+    made.fire(30_000)
+    await made.settle()
+    // まだ読めなければ、間を延ばす
+    expect(made.timers.map(timer => timer.ms)).toEqual([60_000])
+    boots.set('192.168.1.30', 'boot-b')
+    made.fire(60_000)
+    await made.settle()
+    expect(made.rows()).toEqual([['Unity:9100', '192.168.1.20', 'boot-a', 'ready'], ['Unity:9100#2', '192.168.1.30', 'boot-b', 'ready']])
+    expect(made.timers).toEqual([])
+  })
+
+  it('lists the first PC too when it was unreadable at first and the target moved to the second one (D-188)', async () => {
+    const boots = new Map<string, string | null>([['192.168.1.30', 'boot-b']])
+    const made = setupBoots(boots)
+    made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.20', port: 9100 })
+    made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.30', port: 9100 })
+    made.fire(100)
+    await made.settle()
+    // 1 台目が読めないので、D-187 のとおり 2 台目へ移る。1 台目は離れたアドレスとして覚えている
+    expect(made.rows()).toEqual([['Unity:9100', '192.168.1.30', 'boot-b', 'ready']])
+    boots.set('192.168.1.20', 'boot-a')
+    made.fire(30_000)
+    await made.settle()
+    expect(made.rows()).toEqual([['Unity:9100', '192.168.1.30', 'boot-b', 'ready'], ['Unity:9100#2', '192.168.1.20', 'boot-a', 'ready']])
+  })
+
+  it('does not move a failing target to an unchecked address while another target announces the same name (D-188)', async () => {
+    const boots = new Map<string, string | null>([['192.168.1.20', 'boot-a'], ['192.168.1.30', 'boot-b'], ['192.168.1.31', 'boot-b']])
+    const made = setupBoots(boots)
+    made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.20', port: 9100 })
+    made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.30', port: 9100 })
+    made.fire(100)
+    await made.settle()
+    // 1 台目が落ちて読めない間に、2 台目のもう 1 つの NIC が告知する。1 台目のターゲットをそこへ移さない
+    boots.delete('192.168.1.20')
+    made.targets.handleUiFrame({ v: 1, type: 'osc.queryRefresh' }, 'c1')
+    made.fire(100)
+    await made.settle()
+    made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.31', port: 9100 })
+    made.fire(100)
+    await made.settle()
+    expect(made.last().targets.map(target => [target.id, target.host])).toEqual([['Unity:9100', '192.168.1.20'], ['Unity:9100#2', '192.168.1.30']])
+  })
+
+  it('keeps an mDNS target of another PC when a config target announces the same instance name (D-188)', async () => {
+    const made = setup({ configTargets: [{ host: '192.168.1.20', port: 9100 }] })
+    made.targets.start()
+    made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.30', port: 9100 })
+    await made.settle()
+    made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.20', port: 9100 })
+    made.fire(100)
+    await made.settle()
+    expect(made.last().targets.map(target => [target.id, target.source])).toEqual([['192.168.1.20:9100', 'config'], ['Unity:9100', 'mdns']])
+  })
+
+  it('does not read an address to check it once it is outside the target range (D-188)', async () => {
+    let narrowed = false
+    const fetches: string[] = []
+    const boots = new Map<string, string>([['192.168.1.20', 'boot-a']])
+    const timers: { cb: () => void; ms: number }[] = []
+    const targets = createOscQueryTargets({
+      configTargets: [],
+      client: {
+        read: async (host, port, query) => {
+          fetches.push(`${host}:${String(port)}${query === null ? '' : '?HOST_INFO'}`)
+          const boot = boots.get(host)
+          if (boot === undefined) throw new Error('connect ECONNREFUSED')
+          return { kind: 'json', value: query === 'HOST_INFO' ? { ...HOST_INFO, X_OSCDESK_BOOT_ID: boot } : NAMESPACE }
+        },
+        watch: () => ({ close: () => undefined }),
+      },
+      isAllowedHost: host => !narrowed || host === '192.168.1.20',
+      mdnsState: () => 'running',
+      publish: () => undefined,
+      fetchTimeoutMs: 1_000,
+      refreshDebounceMs: 100,
+      setTimeoutFn: (cb, ms) => timers.push({ cb, ms }),
+      clearTimeoutFn: handle => { delete timers[(handle as number) - 1] },
+      logInfo: () => undefined,
+      logWarn: () => undefined,
+    })
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+    targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.20', port: 9100 })
+    await settle()
+    targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.99', port: 9100 })
+    await settle()
+    expect(fetches.filter(fetch => fetch.startsWith('192.168.1.99:'))).toHaveLength(1)
+    // 範囲を狭めた後は、確かめ直しのタイマーが来ても、ターゲットが起動し直しても、範囲の外へは読みに行かない
+    narrowed = true
+    targets.revalidate()
+    boots.set('192.168.1.20', 'boot-a2')
+    for (const timer of [...timers]) timer?.cb()
+    await settle()
+    expect(fetches.filter(fetch => fetch.startsWith('192.168.1.99:'))).toHaveLength(1)
+    targets.close()
+  })
+
   it('drops a lost service and closes its WebSocket', async () => {
     const { targets, settle, watchers, last } = setup()
     targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })

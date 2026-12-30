@@ -39,8 +39,9 @@ const ANSWER_WINDOW_MS = 1_000
 // 開けなかった NIC を query() で作り直すまでの最短の間。osc.queryRefresh は 1 秒に 1 回まで届くので、塞がれた NIC の
 // 警告とソケットの作り直しがそのたびに出ないようにする
 const RETRY_FAILED_MS = 30_000
-// 1 つのインスタンスについて覚える送信元の数(NIC の枚数には十分で、送信元を変え続ける 1 台に表を膨らませない数)
-const MAX_ENDPOINTS_PER_INSTANCE = 8
+// 1 つのインスタンスについて覚える送信元の数(NIC の枚数と、同じインスタンス名を名乗る PC の台数には十分で、送信元を変え続ける
+// 1 台に表を膨らませない数。D-188)
+const MAX_ENDPOINTS_PER_INSTANCE = 16
 
 export function startMdnsDiscovery(options: {
   /**
@@ -164,9 +165,11 @@ export function startMdnsDiscovery(options: {
     entry.endpoints.delete(key)
     entry.endpoints.set(key, { service, lastSeen: at })
     while (entry.endpoints.size > MAX_ENDPOINTS_PER_INSTANCE) {
-      const oldest = entry.endpoints.keys().next()
+      const oldest = entry.endpoints.entries().next()
       if (oldest.done === true) break
-      entry.endpoints.delete(oldest.value)
+      entry.endpoints.delete(oldest.value[0])
+      // 忘れた送信元は、答えなくなったことにも気づけなくなる。受け取る側にも忘れさせる(別のターゲットとして残り続けないように。D-188)
+      options.onLost(service.instance, oldest.value[1].service)
     }
     const unsolicited = at - lastQueryAt > ANSWER_WINDOW_MS && at - (previous?.lastSeen ?? 0) > ANSWER_WINDOW_MS
     if (previous === undefined || unsolicited) options.onFound(service)
