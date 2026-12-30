@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { DownstreamFrame, OscQueryTargetsFrame } from '@oscdesk/shared'
 
-import { createOscQueryTargets, fitPalette, type OscQueryClient, type OscQueryFetchResult } from './oscquery-targets'
+import { createOscQueryTargets, fitPalette, OscQueryContentError, type OscQueryClient, type OscQueryFetchResult } from './oscquery-targets'
 
 const NAMESPACE = {
   CONTENTS: {
@@ -229,13 +229,105 @@ describe('createOscQueryTargets', () => {
     expect(made.timers.map(timer => timer.ms).filter(ms => ms !== 100)).toEqual([1_000])
     made.fire(1_000)
     await made.settle()
-    expect(made.fetches).toEqual(['192.168.1.20:9100?HOST_INFO', '192.168.1.21:9100?HOST_INFO', '192.168.1.20:9100?HOST_INFO'])
+    // 読めなかった元のアドレスは覚えていないので、戻らずに移った先を読み直す
+    expect(made.fetches).toEqual(['192.168.1.20:9100?HOST_INFO', '192.168.1.21:9100?HOST_INFO', '192.168.1.21:9100?HOST_INFO'])
     expect(made.timers.map(timer => timer.ms).filter(ms => ms !== 100)).toEqual([2_000])
-    // 読めるようになれば、そのとき試したアドレスで戻る
     alive = true
     made.fire(2_000)
     await made.settle()
     expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.21', oscPort: 9000, status: 'ready', error: null })
+  })
+
+  it('forgets the address it left, so one failed read at the new address does not send it back (D-187)', async () => {
+    const made = setup()
+    const dead = new Set<string>()
+    made.client.read = vi.fn(async (host: string, port: number, query: 'HOST_INFO' | null): Promise<OscQueryFetchResult> => {
+      made.fetches.push(`${host}:${String(port)}${query === null ? '' : '?HOST_INFO'}`)
+      if (dead.has(host)) throw new Error('timed out')
+      return { kind: 'json', value: query === 'HOST_INFO' ? HOST_INFO : NAMESPACE }
+    })
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
+    await made.settle()
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.21', port: 9100 })
+    made.fire(100)
+    await made.settle()
+    // NIC を抜いて移った後
+    dead.add('192.168.1.20')
+    made.targets.handleUiFrame({ v: 1, type: 'osc.queryRefresh' }, 'c1')
+    made.fire(100)
+    await made.settle()
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.21', status: 'ready', error: null })
+    // 移った先が 1 回だけ読めない(アプリが固まった)。抜いたアドレスへは戻らず、監視も送り先もそのまま、同じアドレスを読み直す
+    dead.add('192.168.1.21')
+    made.fetches.length = 0
+    made.targets.handleUiFrame({ v: 1, type: 'osc.queryRefresh' }, 'c1')
+    made.fire(100)
+    await made.settle()
+    expect(made.fetches).toEqual(['192.168.1.21:9100?HOST_INFO'])
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.21', oscPort: 9000, status: 'ready' })
+    expect(made.watchers.at(-1)).toMatchObject({ host: '192.168.1.21', closed: false })
+    dead.delete('192.168.1.21')
+    made.fire(1_000)
+    await made.settle()
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.21', status: 'ready', error: null })
+  })
+
+  it('does not move when the target answered but its content is unusable (the same on every NIC. D-187)', async () => {
+    let broken = false
+    const made = setup({ namespace: () => broken ? { kind: 'unsupported', status: 204 } : { kind: 'json', value: NAMESPACE } })
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
+    await made.settle()
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.21', port: 9100 })
+    made.fire(100)
+    await made.settle()
+    broken = true
+    made.fetches.length = 0
+    made.watchers[0]!.onPathEvent('PATH_CHANGED')
+    made.fire(100)
+    await made.settle()
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.20', oscPort: 9000, status: 'ready', error: 'the namespace answered HTTP 204' })
+    expect(made.fetches.every(fetch => fetch.startsWith('192.168.1.20:'))).toBe(true)
+    expect(made.watchers[0]!.closed).toBe(false)
+    // 再試行でも、もう 1 つの告知でも移らない。クライアントが「答えたが使えない」と知らせた失敗(大きすぎる・JSON でない)も同じ
+    made.client.read = vi.fn(async () => { throw new OscQueryContentError('the response is larger than 8 bytes') })
+    made.fire(1_000)
+    await made.settle()
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.21', port: 9100 })
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.20', oscPort: 9000 })
+  })
+
+  it('does not go back and forth when a failing target is announced from both addresses at once (D-187)', async () => {
+    const made = setup()
+    let alive = true
+    made.client.read = vi.fn(async (host: string, port: number, query: 'HOST_INFO' | null): Promise<OscQueryFetchResult> => {
+      made.fetches.push(`${host}:${String(port)}${query === null ? '' : '?HOST_INFO'}`)
+      if (!alive) throw new Error('connect ECONNREFUSED')
+      return { kind: 'json', value: query === 'HOST_INFO' ? HOST_INFO : NAMESPACE }
+    })
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
+    await made.settle()
+    // アプリが止まり、今のアドレスを何度か読めずにいる(再試行の間隔が延びている)
+    alive = false
+    made.targets.handleUiFrame({ v: 1, type: 'osc.queryRefresh' }, 'c1')
+    made.fire(100)
+    await made.settle()
+    made.fire(1_000)
+    await made.settle()
+    expect(made.timers.map(timer => timer.ms)).toEqual([2_000])
+    // 起動し直したアプリが、両方の NIC から続けて告知する(HTTP はまだ答えない)
+    made.fetches.length = 0
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.21', port: 9100 })
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
+    expect(made.last().targets[0]!.host).toBe('192.168.1.21')
+    made.fire(100)
+    await made.settle()
+    expect(made.fetches).toEqual(['192.168.1.21:9100?HOST_INFO'])
+    // 告知されたばかりのアドレスは、延びた間隔でなく最初の間隔で読み直す
+    expect(made.timers.map(timer => timer.ms)).toEqual([1_000])
+    alive = true
+    made.fire(1_000)
+    await made.settle()
+    expect(made.last().targets[0]).toMatchObject({ status: 'ready', error: null, oscPort: 9000 })
   })
 
   it('follows an address change at once when the current address is already failing', async () => {

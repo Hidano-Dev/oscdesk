@@ -1301,7 +1301,7 @@ node packages/mock-unity/dist/mock-unity.js --listen-port 7090 --reply-host 127.
 
 ## HID-651: NIC が複数ある PC のターゲットを、読めている間は同じアドレスで使い続ける(D-187)
 
-自動テスト: `packages/bridge/src/domain/oscquery-targets.test.ts`(`D-187` の付いたテスト。送信元が交互に替わる告知・読めなくなったときの移動・読めないアドレスの間の行き来)、`packages/bridge/src/adapters/mdns-discovery.test.ts`(`NIC が複数ある応答者`)。送信元が 2 つある応答は実機の NIC が要るので、自動テストは偽のソケットと告知の呼び出しで確かめている。**認証が無いため信頼できる LAN 内でのみ試すこと。インターネットや信頼できないネットワークへ公開しない。**
+自動テスト: `packages/bridge/src/domain/oscquery-targets.test.ts`(`D-187` の付いたテスト。送信元が交互に替わる告知・読めなくなったときの移動・読めないアドレスの間の行き来・中身が使えない失敗)、`packages/bridge/src/adapters/mdns-discovery.test.ts`(`NIC が複数ある応答者`)。送信元が 2 つある応答は実機の NIC が要るので、自動テストは偽のソケットと告知の呼び出しで確かめている。**認証が無いため信頼できる LAN 内でのみ試すこと。インターネットや信頼できないネットワークへ公開しない。**
 
 用意するもの: NIC が 2 枚ある(どちらもブリッジの PC から届く)PC で動く OSCQuery のターゲット(Unity の受け口か、mock-unity を `--oscquery-port 7100 --mdns` で起動したもの)と、別の PC のブリッジ。ネットワークのタブの「ターゲットがいる範囲」は、両方の NIC のアドレスが入る範囲にしておく(1 つの LAN だけに絞ると、もともとアドレスが 1 つに定まる)。
 

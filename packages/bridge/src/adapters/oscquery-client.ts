@@ -4,7 +4,7 @@ import { WebSocket } from 'ws'
 
 import { OSCQUERY } from '@oscdesk/shared'
 
-import type { OscQueryClient, OscQueryFetchResult } from '../domain/oscquery-targets'
+import { OscQueryContentError, type OscQueryClient, type OscQueryFetchResult } from '../domain/oscquery-targets'
 
 // OSCQuery の HTTP と WebSocket のクライアント(D-168)。ライブラリに頼らず自前で持つのは、大きさ・時間の上限と
 // 未対応の属性への応答(204 と 400)の扱いをここで決めるため(HID-484 §2・§6)。
@@ -135,7 +135,7 @@ function fetchJson(input: {
       }
       const declared = Number(response.headers['content-length'])
       if (Number.isFinite(declared) && declared > input.maxBytes) {
-        fail(new Error(`the response is larger than ${String(input.maxBytes)} bytes`))
+        fail(new OscQueryContentError(`the response is larger than ${String(input.maxBytes)} bytes`))
         return
       }
       const chunks: Buffer[] = []
@@ -144,7 +144,7 @@ function fetchJson(input: {
         if (settled) return
         size += chunk.length
         if (size > input.maxBytes) {
-          fail(new Error(`the response is larger than ${String(input.maxBytes)} bytes`))
+          fail(new OscQueryContentError(`the response is larger than ${String(input.maxBytes)} bytes`))
           return
         }
         chunks.push(chunk)
@@ -155,7 +155,7 @@ function fetchJson(input: {
         try {
           finish({ ok: true, value: { kind: 'json', value: JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown } })
         } catch (error) {
-          fail(new Error(`invalid JSON: ${error instanceof Error ? error.message : String(error)}`))
+          fail(new OscQueryContentError(`invalid JSON: ${error instanceof Error ? error.message : String(error)}`))
         }
       })
     })
