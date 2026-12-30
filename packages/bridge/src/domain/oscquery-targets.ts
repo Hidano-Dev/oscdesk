@@ -73,8 +73,12 @@ export interface OscQueryTargets {
    * エンドポイントから告知されても、今のエンドポイントが読める間は移らない(移る先として覚えるだけ。D-187)
    */
   serviceFound(service: DiscoveredService): void
-  /** mDNS の削除の告知・期限切れ。同じエンドポイントを名乗るインスタンスが残っていればターゲットは残す */
-  serviceLost(instance: string): void
+  /**
+   * mDNS の削除の告知・期限切れ。endpoint を省くとインスタンスごと(どのアドレスからも答えなくなった)、付けるとそのエンドポイント
+   * だけが答えなくなった(同じインスタンス名のほかのエンドポイントは生きている。D-188)。同じエンドポイントを名乗るインスタンスが
+   * 残っていればターゲットは残す
+   */
+  serviceLost(instance: string, endpoint?: { host: string; port: number }): void
   /** ターゲットがいる範囲が変わったとき。範囲の外になった mDNS のターゲットを外す */
   revalidate(): void
   /** osc.queryRefresh なら処理して true */
@@ -130,7 +134,7 @@ interface TargetState {
    * 同じインスタンスが告知してきた、今使っていないエンドポイント(新しく告知された順。D-187)。NIC が複数ある PC は NIC ごとに
    * 別の送信元から答える。今のエンドポイントが読めなくなったときだけ、ここから選んで移る
    */
-  alternates: { host: string; httpPort: number }[]
+  alternates: AlternateEndpoint[]
   /**
    * 読めずに離れたエンドポイント(離れた順)。告知された移る先(alternates)と分けて持つ: 離れた先へは、今のエンドポイントが
    * 続けて読めないときだけ、再試行の間隔を待って戻る(1 回の失敗では戻らない。抜いた NIC のアドレスかもしれないため)
@@ -142,6 +146,18 @@ interface TargetState {
   movable: boolean
   /** 移ってから、まだ読み込みの結果が出ていない。この間に届いた別のエンドポイントの告知では移らない(告知が続けて届いても行き来しない) */
   unverified: boolean
+}
+
+/** 同じインスタンス名が告知してきた、今使っていないエンドポイント(D-187)と、そこが同じアプリかを確かめた結果(D-188) */
+interface AlternateEndpoint {
+  host: string
+  httpPort: number
+  /** そこの HOST_INFO の起動 ID。undefined はまだ読めていない、null は起動 ID を出さない */
+  bootId: string | null | undefined
+  probedAt: number | null
+  /** 最後に確かめたときの、ターゲットの起動 ID(ターゲットが起動し直したら、間を置かずに確かめ直す) */
+  comparedWith: string | null
+  probing: boolean
 }
 
 /**
@@ -310,6 +326,10 @@ export function createOscQueryTargets(deps: {
     target.abort = null
   }
 
+  /** 移る先にできるか: ターゲットがいる範囲の中で、ほかのターゲットが使っていない */
+  const usableEndpoint = (target: TargetState, entry: { host: string; httpPort: number }) => deps.isAllowedHost(entry.host)
+    && ![...targets.values()].some(other => other !== target && other.host === entry.host && other.httpPort === entry.httpPort)
+
   /**
    * 覚えている別のエンドポイントへ移る(D-187)。移ったら true。候補(palette)は残す: 同じインスタンスの別のアドレスなので、
    * 読めるまでの間に画面の行を消さない(読めたら差し替わる)。送り先(OSC_PORT)・起動 ID・監視は旧エンドポイントのものなので捨てる
@@ -318,8 +338,7 @@ export function createOscQueryTargets(deps: {
    * とき、発見は同じ答えを知らせ直さないので戻れなくなる(PR #212 のレビュー)
    */
   const moveToAlternate = (target: TargetState, includeLeft: boolean): boolean => {
-    const usable = (entry: { host: string; httpPort: number }) => deps.isAllowedHost(entry.host)
-      && ![...targets.values()].some(other => other !== target && other.host === entry.host && other.httpPort === entry.httpPort)
+    const usable = (entry: { host: string; httpPort: number }) => usableEndpoint(target, entry)
     const next = target.alternates.find(usable) ?? (includeLeft ? target.left.find(usable) : undefined)
     if (next === undefined) return false
     const previous = { host: target.host, httpPort: target.httpPort }
@@ -482,6 +501,8 @@ export function createOscQueryTargets(deps: {
       if (bootId !== null && target.oscPort !== null) deps.onBootId?.({ host: target.host, oscPort: target.oscPort, name: target.name }, bootId)
       syncWatch(target, hostInfo)
       changed()
+      // 起動 ID が分かった(変わった)ので、覚えている別のエンドポイントが同じアプリかを確かめる(D-188)
+      probeAlternates(target, null)
     } catch (error) {
       if (!current()) return
       const cause = controller.signal.aborted ? controller.signal.reason as unknown : error
@@ -509,27 +530,24 @@ export function createOscQueryTargets(deps: {
     }
   }
 
-  // mDNS のインスタンス名 → それを名乗ったターゲット(同じエンドポイントの複数のインスタンス名は 1 つのターゲットにまとまる)
-  const owner = new Map<string, TargetState>()
+  // mDNS のインスタンス名を名乗っているターゲット。同じエンドポイントの複数のインスタンス名は 1 つのターゲットにまとまり、
+  // 逆に 1 つのインスタンス名を、別のアプリだと確かめた複数のターゲットが名乗ることもある(同じビルドを同じポートで動かす 2 台。D-188)。
+  // ターゲットは 64 個までなので、表を別に持たずに走査する(持ち主の表とターゲットの instances の食い違いを作らない)
+  const ownersOf = (instance: string): TargetState[] => [...targets.values()].filter(target => target.instances.has(instance))
   const attach = (target: TargetState, instance: string) => {
     if (target.source !== 'mdns') return
     // 1 つのターゲットが覚える名前の数も縛る(名乗り放題で表を膨らませない)。覚えきれない名前は、消えても何もしないだけ
     if (!target.instances.has(instance) && target.instances.size >= MAX_INSTANCES_PER_TARGET) return
     target.instances.add(instance)
-    owner.set(instance, target)
   }
-  /** インスタンス名をターゲットから外す。外したターゲット(無ければ null) */
-  const detach = (instance: string): TargetState | null => {
-    const target = owner.get(instance)
-    if (target === undefined) return null
-    owner.delete(instance)
-    target.instances.delete(instance)
+  /** インスタンス名をターゲットから外す。名乗る名前が無くなった mDNS のターゲットは消す */
+  const detach = (target: TargetState, instance: string) => {
+    if (!target.instances.delete(instance)) return
     if (target.source === 'mdns' && target.instances.size === 0 && targets.get(target.id) === target && !closed) {
       // 移った・設定のターゲットに吸われたなどで名乗る名前が無くなった。消えたのと同じ扱い
       remove(target)
       changed()
     }
-    return target
   }
   const uniqueId = (base: string) => {
     let id = base
@@ -556,7 +574,6 @@ export function createOscQueryTargets(deps: {
 
   const remove = (target: TargetState) => {
     targets.delete(target.id)
-    for (const instance of target.instances) if (owner.get(instance) === target) owner.delete(instance)
     target.instances.clear()
     target.alternates = []
     target.left = []
@@ -564,6 +581,117 @@ export function createOscQueryTargets(deps: {
     clearTimer(target, 'refreshTimer')
     clearTimer(target, 'retryTimer')
     stopWatch(target)
+  }
+
+  // ---- 同じインスタンス名の別のエンドポイントが、同じアプリかを確かめる(D-188) ----
+
+  // 確かめるための HOST_INFO の読み込み(ターゲットの読み込みとは別。close で中断する)
+  const probes = new Set<AbortController>()
+
+  /** そのエンドポイントの HOST_INFO の起動 ID。undefined は読めなかった、null は起動 ID を出さない(HOST_INFO に答えない実装を含む) */
+  const readBootId = async (host: string, httpPort: number): Promise<string | null | undefined> => {
+    // 名前空間の読み込みと同じ列に並ぶ(同時に開く HTTP の数を、確かめる分で増やさない)
+    await acquireSlot()
+    if (closed) {
+      releaseSlot()
+      return undefined
+    }
+    const controller = new AbortController()
+    probes.add(controller)
+    const timer = setTimeoutFn(() => controller.abort(new Error(`timed out after ${String(deps.fetchTimeoutMs)} ms`)), deps.fetchTimeoutMs)
+    try {
+      const info = await deps.client.read(host, httpPort, 'HOST_INFO', controller.signal)
+      const parsed = info.kind === 'json' ? OscQueryHostInfoSchema.safeParse(info.value) : null
+      return parsed?.success === true ? parsed.data[OSCQUERY.BOOT_ID_KEY] ?? null : null
+    } catch {
+      return undefined
+    } finally {
+      clearTimeoutFn(timer)
+      probes.delete(controller)
+      releaseSlot()
+    }
+  }
+
+  /**
+   * 移る先として覚えたエンドポイントが、ターゲットと同じアプリ(NIC の違い)か別のアプリ(同じインスタンス名を名乗る別の PC)かを、
+   * HOST_INFO の起動 ID で確かめる。同じなら移る先のまま(D-187)、違えば別のターゲットとして並べる(D-188)。
+   * 起動 ID が食い違って見えるのは、別のアプリのときと、同じアプリが読み比べの途中で起動し直したときがある。後者で 2 つに割らないよう、
+   * 割る前に持ち主のエンドポイントを今読み直し、最後に移る先ももう一度読んで、どれも変わっていないことを確かめる
+   * (どこかで食い違えば今回は決めず、次の読み込みの後に確かめ直す)。起動 ID を出さない・読めないエンドポイントは確かめられないので
+   * 移る先のままにする(同じアプリとして扱う。D-187 のまま)
+   */
+  const probe = async (target: TargetState, entry: AlternateEndpoint): Promise<void> => {
+    entry.probing = true
+    entry.probedAt = now()
+    entry.comparedWith = target.bootId
+    try {
+      const instance = [...target.instances][0]
+      const live = () => isCurrent(target) && target.alternates.includes(entry)
+      const first = await readBootId(entry.host, entry.httpPort)
+      if (!live()) return
+      entry.bootId = first
+      if (first === undefined || first === null || instance === undefined) return
+      /** その持ち主の別の NIC だった。持ち主の移る先として覚える */
+      const adopt = (owner: TargetState) => {
+        if (owner === target) return
+        target.alternates = target.alternates.filter(other => other !== entry)
+        if (owner.instances.size !== 1 || owner.alternates.some(other => other.host === entry.host && other.httpPort === entry.httpPort)) return
+        owner.alternates = [...owner.alternates, entry].slice(0, MAX_ALTERNATE_ENDPOINTS)
+      }
+      const known = ownersOf(instance).find(owner => owner.bootId === first)
+      if (known !== undefined) {
+        adopt(known)
+        return
+      }
+      for (const owner of ownersOf(instance)) {
+        const endpoint = { host: owner.host, httpPort: owner.httpPort }
+        const fresh = await readBootId(endpoint.host, endpoint.httpPort)
+        if (!live() || !isCurrent(owner) || owner.host !== endpoint.host || owner.httpPort !== endpoint.httpPort) return
+        // 持ち主が読めない・起動 ID を出さないなら決められない(読めないなら、D-187 の移動がこのエンドポイントを使う)
+        if (fresh === undefined || fresh === null) return
+        if (fresh === first) {
+          // 同じアプリが起動し直していた。持ち主の候補と起動 ID を読み直す
+          adopt(owner)
+          scheduleRefresh(owner)
+          return
+        }
+      }
+      const again = await readBootId(entry.host, entry.httpPort)
+      if (!live()) return
+      entry.bootId = again
+      if (again !== first) return
+      // 別のアプリ。別のターゲットとして並べる(上限・範囲・ほかのターゲットとの重なりは、告知で足すときと同じに見る)
+      if (!usableEndpoint(target, entry)) return
+      const onHost = [...targets.values()].filter(other => other.source === 'mdns' && other.host === entry.host).length
+      if (onHost >= MAX_TARGETS_PER_HOST) return
+      const added = add(uniqueId(instance), 'mdns', entry.host, entry.httpPort, instance)
+      if (added === null) return
+      target.alternates = target.alternates.filter(other => other !== entry)
+      target.left = target.left.filter(other => other.host !== entry.host || other.httpPort !== entry.httpPort)
+      attach(added, instance)
+      logInfo('(INFO, BRIDGE)', `OSCQuery target ${added.id} at ${entry.host}:${String(entry.httpPort)} announces the same instance name as ${target.id} but is another app (boot id differs).`)
+    } finally {
+      entry.probing = false
+    }
+  }
+
+  /**
+   * 覚えている移る先を確かめる。announced は今告知されたエンドポイント(起動の告知かもしれないので、前に確かめていても読み直す)。
+   * ターゲットが読めていて起動 ID を出しているときだけ(比べる相手が無ければ確かめようがない)。告知によらない確かめ直しは、
+   * 読めない・決められなかったエンドポイントだけを行う。ターゲットの起動 ID が前に確かめたときのままなら間を置く
+   * (読み込みのたびに、答えないアドレスへ HTTP を出し続けない)
+   */
+  const probeAlternates = (target: TargetState, announced: AlternateEndpoint | null) => {
+    if (target.source !== 'mdns' || target.instances.size !== 1 || target.bootId === null) return
+    if (target.status !== 'ready' || target.error !== null || target.unverified) return
+    for (const entry of target.alternates) {
+      if (entry.probing || entry.bootId === target.bootId) continue
+      if (entry !== announced) {
+        if (entry.bootId === null) continue
+        if (entry.comparedWith === target.bootId && entry.probedAt !== null && now() - entry.probedAt < PROBE_RETRY_MS) continue
+      }
+      void probe(target, entry)
+    }
   }
 
   return {
@@ -584,47 +712,51 @@ export function createOscQueryTargets(deps: {
       // 設定で直接指定したターゲットと同じなら、設定の方だけを持つ(同じターゲットを 2 回並べない)
       const asConfig = [...targets.values()].find(target => target.source === 'config' && target.host === service.host && target.httpPort === service.port)
       if (asConfig !== undefined) {
-        detach(service.instance)
+        for (const owner of ownersOf(service.instance)) detach(owner, service.instance)
         if (asConfig.name === null) asConfig.name = service.instance
         scheduleRefresh(asConfig)
         return
       }
-      const current = owner.get(service.instance)
-      if (current !== undefined) {
-        if (current.host === service.host && current.httpPort === service.port) {
-          // 告知は起動に早く気づくきっかけ(D-164)。HOST_INFO を取り直して起動 ID を見る。告知を続けて送られても読み直しが
-          // 重ならないよう、PATH_* と同じく間引く
-          scheduleRefresh(current)
-          return
-        }
-        const occupied = [...targets.values()].some(target => target !== current && target.host === service.host && target.httpPort === service.port)
-        if (current.instances.size === 1 && !occupied) {
-          // このインスタンスだけのターゲットが、別のアドレスかポートから告知された。NIC が複数ある PC は NIC ごとに別の送信元から
-          // 答え続けるので、告知のたびに移ると候補を捨てて読み直すことを繰り返す(画面の行が作り直される。D-187)。
-          // 今のエンドポイントが読める間は移らず、移る先として覚えるだけにする
-          current.alternates = [
-            { host: service.host, httpPort: service.port },
-            ...current.alternates.filter(entry => entry.host !== service.host || entry.httpPort !== service.port),
-          ].slice(0, MAX_ALTERNATE_ENDPOINTS)
-          // 告知されたのだから、読めずに離れたエンドポイントとしては忘れる(告知された移る先として扱う)
-          current.left = current.left.filter(entry => entry.host !== service.host || entry.httpPort !== service.port)
-          if (current.movable && !current.unverified) {
-            // 今のエンドポイントは届かない・答えない(DHCP でアドレスが変わった・再起動で別のポートになった)。待たずに移る。
-            // 待っていた再試行は捨て、間隔も最初に戻す(告知されたばかりのエンドポイントを、延びた間隔で待たせない)
-            clearTimer(current, 'retryTimer')
-            if (moveToAlternate(current, false)) current.httpRetryMs = baseRetryMs
-          }
-          // 読めているつもりの今のエンドポイントも読み直して確かめる(本当に移っていたら読めず、そこで移る)
-          scheduleRefresh(current)
-          return
-        }
-        // ほかのインスタンスと共有していた・移った先に別のターゲットがある。このインスタンスだけを外して、下で付け直す
-        detach(service.instance)
+      const isAnnounced = (entry: { host: string; httpPort: number }) => entry.host === service.host && entry.httpPort === service.port
+      const owners = ownersOf(service.instance)
+      const exact = owners.find(isAnnounced)
+      if (exact !== undefined) {
+        // 告知は起動に早く気づくきっかけ(D-164)。HOST_INFO を取り直して起動 ID を見る。告知を続けて送られても読み直しが
+        // 重ならないよう、PATH_* と同じく間引く
+        scheduleRefresh(exact)
+        return
       }
       // 同じエンドポイント(ホストと HTTP のポート)を別のインスタンス名で告知しても、1 つのターゲットとして持つ。
       // 1 台がたくさんのインスタンスを名乗って同じ名前空間を何度も読ませ、候補を抱えさせないため。名乗ったインスタンス名は
       // すべて覚え、最後の 1 つが消えたときだけターゲットを消す
-      const sameEndpoint = [...targets.values()].find(target => target.host === service.host && target.httpPort === service.port)
+      const sameEndpoint = [...targets.values()].find(isAnnounced)
+      // このインスタンスだけのターゲット。前にこのエンドポイントを覚えたターゲットがあればそれ(名乗るターゲットが複数あるとき。D-188)
+      const alone = owners.filter(owner => owner.instances.size === 1)
+      const holder = alone.find(owner => owner.alternates.some(isAnnounced) || owner.left.some(isAnnounced)) ?? alone[0]
+      if (sameEndpoint === undefined && holder !== undefined) {
+        // このインスタンスだけのターゲットが、別のアドレスかポートから告知された。NIC が複数ある PC は NIC ごとに別の送信元から
+        // 答え続けるので、告知のたびに移ると候補を捨てて読み直すことを繰り返す(画面の行が作り直される。D-187)。
+        // 今のエンドポイントが読める間は移らず、移る先として覚えるだけにする
+        const entry: AlternateEndpoint = holder.alternates.find(isAnnounced) ?? { host: service.host, httpPort: service.port, bootId: undefined, probedAt: null, comparedWith: null, probing: false }
+        holder.alternates = [entry, ...holder.alternates.filter(other => other !== entry)].slice(0, MAX_ALTERNATE_ENDPOINTS)
+        // 告知されたのだから、読めずに離れたエンドポイントとしては忘れる(告知された移る先として扱う)
+        holder.left = holder.left.filter(other => !isAnnounced(other))
+        if (holder.movable && !holder.unverified) {
+          // 今のエンドポイントは届かない・答えない(DHCP でアドレスが変わった・再起動で別のポートになった)。待たずに移る。
+          // 待っていた再試行は捨て、間隔も最初に戻す(告知されたばかりのエンドポイントを、延びた間隔で待たせない)
+          clearTimer(holder, 'retryTimer')
+          if (moveToAlternate(holder, false)) holder.httpRetryMs = baseRetryMs
+        } else {
+          // 同じインスタンス名を名乗る別の PC かもしれない。起動 ID で確かめ、別のアプリなら別のターゲットとして並べる(D-188)
+          probeAlternates(holder, entry)
+        }
+        // 読めているつもりの今のエンドポイントも読み直して確かめる(本当に移っていたら読めず、そこで移る)
+        scheduleRefresh(holder)
+        return
+      }
+      // ほかのインスタンスと共有していた・移った先に別のターゲットがある。このインスタンスだけを外して、下で付け直す
+      // (名乗るターゲットが複数あるときは、どれが移ったのか分からないので外さない)
+      if (owners.length === 1 && owners[0] !== undefined) detach(owners[0], service.instance)
       if (sameEndpoint !== undefined) {
         attach(sameEndpoint, service.instance)
         scheduleRefresh(sameEndpoint)
@@ -638,12 +770,28 @@ export function createOscQueryTargets(deps: {
       const added = add(uniqueId(service.instance), 'mdns', service.host, service.port, service.instance)
       if (added !== null) attach(added, service.instance)
     },
-    serviceLost(instance) {
-      const target = owner.get(instance)
-      if (target === undefined) return
-      if (target.instances.size === 1) logInfo('(INFO, BRIDGE)', `OSCQuery target ${target.id} went away.`)
-      // 最後の 1 つなら detach がターゲットを消す。ほかの名前が残っていれば、候補も読み込みもそのまま
-      detach(instance)
+    serviceLost(instance, endpoint) {
+      for (const target of ownersOf(instance)) {
+        if (endpoint === undefined) {
+          if (target.instances.size === 1) logInfo('(INFO, BRIDGE)', `OSCQuery target ${target.id} went away.`)
+          // 最後の 1 つなら detach がターゲットを消す。ほかの名前が残っていれば、候補も読み込みもそのまま
+          detach(target, instance)
+          continue
+        }
+        // そのエンドポイントだけが答えなくなった(D-188)。移る先としては忘れる
+        const isLost = (entry: { host: string; httpPort: number }) => entry.host === endpoint.host && entry.httpPort === endpoint.port
+        target.alternates = target.alternates.filter(entry => !isLost(entry))
+        target.left = target.left.filter(entry => !isLost(entry))
+        if (!isLost(target)) continue
+        if (target.instances.size === 1 && [...target.alternates, ...target.left].some(entry => usableEndpoint(target, entry))) {
+          // NIC を抜いた・アドレスが変わった。今のエンドポイントを読み直して確かめ、読めなければ覚えている移る先へ移る(D-187)
+          scheduleRefresh(target)
+          continue
+        }
+        // 移る先が無い。同じインスタンス名のほかのエンドポイントは別のターゲットのものなので、このターゲットは消えた
+        if (target.instances.size === 1) logInfo('(INFO, BRIDGE)', `OSCQuery target ${target.id} went away.`)
+        detach(target, instance)
+      }
     },
     revalidate() {
       // ターゲットがいる範囲(D-113)が変わった。外れた mDNS のターゲットを外す(入ったものは発見の側が知らせ直す)
@@ -694,6 +842,7 @@ export function createOscQueryTargets(deps: {
     },
     close() {
       closed = true
+      for (const controller of [...probes]) controller.abort(new Error('closed'))
       for (const target of [...targets.values()]) remove(target)
     },
   }
@@ -712,3 +861,5 @@ const MAX_INSTANCES_PER_TARGET = 16
 const MAX_ALTERNATE_ENDPOINTS = 4
 // 今のエンドポイントが続けてこの回数読めなければ、前に読めずに離れたエンドポイントへも戻ってみる
 const RETURN_AFTER_FAILURES = 3
+// 決められなかった移る先(読めない・読み比べの途中で起動 ID が変わった)を、告知にもターゲットの起動し直しにもよらずに確かめ直すまでの最短の間(D-188)
+const PROBE_RETRY_MS = 30_000
