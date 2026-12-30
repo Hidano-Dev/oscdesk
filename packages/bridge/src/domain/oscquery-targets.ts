@@ -62,7 +62,10 @@ export type MdnsState = 'off' | 'running' | 'failed'
 
 export interface OscQueryTargets {
   start(): void
-  /** mDNS で見つけた・告知を受けた(既知なら HOST_INFO を取り直す。起動に早く気づくきっかけ。D-164) */
+  /**
+   * mDNS で見つけた・告知を受けた(既知なら HOST_INFO を取り直す。起動に早く気づくきっかけ。D-164)。同じインスタンスが別の
+   * エンドポイントから告知されても、今のエンドポイントが読める間は移らない(移る先として覚えるだけ。D-187)
+   */
   serviceFound(service: DiscoveredService): void
   /** mDNS の削除の告知・期限切れ。同じエンドポイントを名乗るインスタンスが残っていればターゲットは残す */
   serviceLost(instance: string): void
@@ -117,6 +120,13 @@ interface TargetState {
   paletteBytes: number
   /** このターゲットを名乗っている mDNS のインスタンス名。最後の 1 つが消えたらターゲットを消す(設定のターゲットは空) */
   instances: Set<string>
+  /**
+   * 同じインスタンスが告知してきた、今使っていないエンドポイント(新しく告知された順。D-187)。NIC が複数ある PC は NIC ごとに
+   * 別の送信元から答える。今のエンドポイントが読めなくなったときだけ、ここから選んで移る
+   */
+  alternates: { host: string; httpPort: number }[]
+  /** 続けて読めなかった回数(読めたら 0)。最初の失敗ではすぐ別のエンドポイントへ移り、その後は再試行の間隔を待つ */
+  failures: number
 }
 
 /**
@@ -285,13 +295,39 @@ export function createOscQueryTargets(deps: {
     target.abort = null
   }
 
+  /**
+   * 覚えている別のエンドポイントへ移る(D-187)。移ったら true。候補(palette)は残す: 同じインスタンスの別のアドレスなので、
+   * 読めるまでの間に画面の行を消さない(読めたら差し替わる)。送り先(OSC_PORT)・起動 ID・監視は旧エンドポイントのものなので捨てる
+   * (旧の OSC_PORT を新しいアドレスと組み合わせて送らない)。元のエンドポイントは最後の候補として覚え直す
+   */
+  const moveToAlternate = (target: TargetState): boolean => {
+    const next = target.alternates.find(entry => deps.isAllowedHost(entry.host)
+      && ![...targets.values()].some(other => other !== target && other.host === entry.host && other.httpPort === entry.httpPort))
+    if (next === undefined) return false
+    const previous = { host: target.host, httpPort: target.httpPort }
+    target.alternates = [...target.alternates.filter(entry => entry !== next), previous].slice(0, MAX_ALTERNATE_ENDPOINTS)
+    invalidate(target, 'endpoint changed')
+    stopWatch(target)
+    target.host = next.host
+    target.httpPort = next.httpPort
+    target.oscPort = null
+    target.bootId = null
+    target.hostInfo = null
+    logInfo('(INFO, BRIDGE)', `OSCQuery target ${target.id} moved from ${previous.host}:${String(previous.httpPort)} to ${next.host}:${String(next.httpPort)}.`)
+    changed()
+    return true
+  }
+
   const scheduleHttpRetry = (target: TargetState) => {
     if (!isCurrent(target) || target.retryTimer !== null) return
     const delay = target.httpRetryMs
     target.httpRetryMs = Math.min(MAX_RETRY_MS, target.httpRetryMs * 2)
     target.retryTimer = setTimeoutFn(() => {
       target.retryTimer = null
-      if (isCurrent(target)) void load(target)
+      if (!isCurrent(target)) return
+      // 読めないままなら、覚えている別のエンドポイントを順に試す(間隔はこの再試行の倍々のまま。行き来で間隔を戻さない)
+      moveToAlternate(target)
+      void load(target)
     }, delay)
   }
 
@@ -412,6 +448,7 @@ export function createOscQueryTargets(deps: {
       target.fetchedAt = now()
       // HTTP の再試行の間隔だけを戻す。WebSocket の間隔は、つながったとき(onOpen)に戻す
       target.httpRetryMs = baseRetryMs
+      target.failures = 0
       clearTimer(target, 'retryTimer')
       if (previousBoot !== null && bootId !== null && previousBoot !== bootId) {
         logInfo('(INFO, BRIDGE)', `OSCQuery target ${target.id} restarted (boot id changed).`)
@@ -429,8 +466,15 @@ export function createOscQueryTargets(deps: {
       if (target.error !== detail) logWarn('(WARN, BRIDGE)', `OSCQuery target ${target.id} could not be read: ${detail}`)
       target.status = target.fetchedAt === null ? 'error' : target.status
       target.error = detail
-      publish()
-      scheduleHttpRetry(target)
+      target.failures += 1
+      // 最初の失敗で、同じインスタンスの別のエンドポイントを覚えていればすぐ移って読む(NIC を抜いた・別のポートで起動し直した)。
+      // そこも読めなければ、以降は再試行の間隔を待ってから順に試す(読めないエンドポイントの間を休みなく行き来しない)
+      if (target.failures === 1 && moveToAlternate(target)) {
+        void load(target)
+      } else {
+        publish()
+        scheduleHttpRetry(target)
+      }
     } finally {
       clearTimeoutFn(timer)
       if (target.abort === controller) target.abort = null
@@ -465,29 +509,6 @@ export function createOscQueryTargets(deps: {
     for (let index = 2; targets.has(id); index += 1) id = `${base}#${String(index)}`
     return id
   }
-  const resetEndpoint = (known: TargetState, host: string, httpPort: number) => {
-    // 旧エンドポイントの読み込み・監視・送り先は捨て、新しいエンドポイントで読み直す(旧の OSC_PORT を新しいアドレスと組み合わせて送らない)
-    invalidate(known, 'endpoint changed')
-    stopWatch(known)
-    clearTimer(known, 'retryTimer')
-    known.host = host
-    known.httpPort = httpPort
-    known.oscPort = null
-    known.bootId = null
-    known.hostInfo = null
-    known.palette = []
-    known.unsupported = []
-    known.descriptions = []
-    known.paletteBytes = 0
-    known.dropped = 0
-    known.fetchedAt = null
-    known.status = 'loading'
-    known.error = null
-    known.httpRetryMs = baseRetryMs
-    known.watchRetryMs = baseRetryMs
-    changed()
-  }
-
   const add = (id: string, source: 'mdns' | 'config', host: string, httpPort: number, name: string | null): TargetState | null => {
     if (targets.size >= OSCQUERY.MAX_TARGETS) {
       logWarn('(WARN, BRIDGE)', `Ignored OSCQuery target ${id}: already tracking ${String(OSCQUERY.MAX_TARGETS)} targets.`)
@@ -497,6 +518,7 @@ export function createOscQueryTargets(deps: {
       id, source, host, httpPort, name, oscPort: null, bootId: null, status: 'loading', error: null, fetchedAt: null,
       palette: [], unsupported: [], descriptions: [], dropped: 0, watch: null, pathEvents: false, abort: null, generation: 0,
       refreshTimer: null, retryTimer: null, httpRetryMs: baseRetryMs, watchTimer: null, watchRetryMs: baseRetryMs, hostInfo: null, paletteBytes: 0, instances: new Set(),
+      alternates: [], failures: 0,
     }
     targets.set(id, target)
     logInfo('(INFO, BRIDGE)', `OSCQuery target ${id} at ${host}:${String(httpPort)} (${source}).`)
@@ -509,6 +531,7 @@ export function createOscQueryTargets(deps: {
     targets.delete(target.id)
     for (const instance of target.instances) if (owner.get(instance) === target) owner.delete(instance)
     target.instances.clear()
+    target.alternates = []
     invalidate(target, 'removed')
     clearTimer(target, 'refreshTimer')
     clearTimer(target, 'retryTimer')
@@ -548,8 +571,20 @@ export function createOscQueryTargets(deps: {
         }
         const occupied = [...targets.values()].some(target => target !== current && target.host === service.host && target.httpPort === service.port)
         if (current.instances.size === 1 && !occupied) {
-          // このインスタンスだけのターゲットのアドレスかポートが変わった(DHCP・再起動で別のポート)
-          resetEndpoint(current, service.host, service.port)
+          // このインスタンスだけのターゲットが、別のアドレスかポートから告知された。NIC が複数ある PC は NIC ごとに別の送信元から
+          // 答え続けるので、告知のたびに移ると候補を捨てて読み直すことを繰り返す(画面の行が作り直される。D-187)。
+          // 今のエンドポイントが読める間は移らず、移る先として覚えるだけにする
+          current.alternates = [
+            { host: service.host, httpPort: service.port },
+            ...current.alternates.filter(entry => entry.host !== service.host || entry.httpPort !== service.port),
+          ].slice(0, MAX_ALTERNATE_ENDPOINTS)
+          if (current.error !== null) {
+            // 今のエンドポイントは読めていない(DHCP でアドレスが変わった・再起動で別のポートになった)。待たずに移る。
+            // 待っていた再試行は捨てる(移った直後に、再試行がさらに次のエンドポイントへ移さないように)
+            clearTimer(current, 'retryTimer')
+            moveToAlternate(current)
+          }
+          // 読めているつもりの今のエンドポイントも読み直して確かめる(本当に移っていたら読めず、そこで移る)
           scheduleRefresh(current)
           return
         }
@@ -590,7 +625,8 @@ export function createOscQueryTargets(deps: {
         dropped = true
       }
       if (dropped) changed()
-    },    handleUiFrame(frame, clientId) {
+    },
+    handleUiFrame(frame, clientId) {
       if (frame.type !== 'osc.queryRefresh') return false
       // 認証の無い UI から連打されても、mDNS の問い合わせは 1 秒に 1 回まで、読み直しは間引いて 1 回にまとめる
       if (now() - lastRequeryAt >= REQUERY_MIN_INTERVAL_MS) {
@@ -642,3 +678,5 @@ const PALETTE_BYTES_TOTAL = 8 * 1024 * 1024
 // 1 台の PC で同時に持つ mDNS のターゲットの数(同じ PC の複数のアプリには十分で、1 台が名乗り放題にならない数)
 const MAX_TARGETS_PER_HOST = 8
 const MAX_INSTANCES_PER_TARGET = 16
+// 1 つのターゲットが覚える、移る先のエンドポイントの数(NIC の枚数には十分で、告知し放題にならない数)
+const MAX_ALTERNATE_ENDPOINTS = 4

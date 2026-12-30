@@ -136,21 +136,126 @@ describe('createOscQueryTargets', () => {
     expect(last().targets[0]).toMatchObject({ status: 'ready', error: null })
   })
 
-  it('reloads on an mDNS announcement of a known service and follows an address change', async () => {
-    const { targets, settle, fetches, watchers, last, fire } = setup()
+  it('reloads on an mDNS announcement of a known service', async () => {
+    const { targets, settle, fetches, fire } = setup()
     targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
     await settle()
     fetches.length = 0
-    targets.serviceFound({ instance: 'u', host: '192.168.1.21', port: 9100 })
+    targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
     // 告知の読み直しは PATH_* と同じく間引く
-    targets.serviceFound({ instance: 'u', host: '192.168.1.21', port: 9100 })
+    targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
     fire(100)
     await settle()
-    expect(fetches).toEqual(['192.168.1.21:9100?HOST_INFO', '192.168.1.21:9100'])
-    expect(fetches[0]).toBe('192.168.1.21:9100?HOST_INFO')
-    expect(watchers[0]!.closed).toBe(true)
-    expect(watchers[1]).toMatchObject({ host: '192.168.1.21' })
-    expect(last().targets[0]!.host).toBe('192.168.1.21')
+    expect(fetches).toEqual(['192.168.1.20:9100?HOST_INFO', '192.168.1.20:9100'])
+  })
+
+  it('stays on the readable address when a multi-NIC host announces the same instance from two addresses in turn (D-187)', async () => {
+    const { targets, settle, fetches, watchers, frames, fire } = setup()
+    targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
+    await settle()
+    const settled = frames.length
+    // 送信元が交互に替わる(NIC が 2 枚ある応答者)。問い合わせのたびに繰り返す
+    for (let round = 0; round < 5; round += 1) {
+      targets.serviceFound({ instance: 'u', host: '192.168.1.21', port: 9100 })
+      targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
+      fire(100)
+      await settle()
+    }
+    // 候補は一度も空にならず、読み込み中にも戻らず、アドレスも送り先も最初のまま
+    for (const frame of frames.slice(settled)) {
+      expect(frame.targets).toHaveLength(1)
+      expect(frame.targets[0]).toMatchObject({ host: '192.168.1.20', oscPort: 9000, status: 'ready', error: null })
+      expect(frame.targets[0]!.palette.map(item => item.address)).toEqual(['/level', '/go'])
+    }
+    expect(fetches.every(fetch => fetch.startsWith('192.168.1.20:'))).toBe(true)
+    expect(watchers).toHaveLength(1)
+    expect(watchers[0]!.closed).toBe(false)
+    expect(targets.destinations()).toEqual([{ host: '192.168.1.20', oscPort: 9000, name: 'Unity' }])
+  })
+
+  it('moves to the other announced address once the current one cannot be read, keeping the palette meanwhile (D-187)', async () => {
+    const made = setup()
+    const dead = new Set<string>()
+    made.client.read = vi.fn(async (host: string, port: number, query: 'HOST_INFO' | null): Promise<OscQueryFetchResult> => {
+      made.fetches.push(`${host}:${String(port)}${query === null ? '' : '?HOST_INFO'}`)
+      if (dead.has(host)) throw new Error('connect ECONNREFUSED')
+      return { kind: 'json', value: query === 'HOST_INFO' ? HOST_INFO : NAMESPACE }
+    })
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
+    await made.settle()
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.21', port: 9100 })
+    made.fire(100)
+    await made.settle()
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.20', status: 'ready' })
+    // 今のアドレスが答えなくなる(NIC を抜いた)。WebSocket が切れ、つなぎ直しの読み込みが失敗する
+    dead.add('192.168.1.20')
+    made.fetches.length = 0
+    const before = made.frames.length
+    made.watchers[0]!.onClose('closed')
+    made.fire(1_000)
+    await made.settle()
+    // 再試行の間隔を待たずに、覚えていた別のアドレスへ移って読めている
+    expect(made.fetches).toEqual(['192.168.1.20:9100?HOST_INFO', '192.168.1.21:9100?HOST_INFO', '192.168.1.21:9100'])
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.21', oscPort: 9000, status: 'ready', error: null })
+    expect(made.targets.destinations()).toEqual([{ host: '192.168.1.21', oscPort: 9000, name: 'Unity' }])
+    // 移る間も候補は空にしない。旧アドレスの OSC_PORT を新しいアドレスと組み合わせた送り先は出さない
+    const during = made.frames.slice(before).map(frame => frame.targets[0]!)
+    expect(during.every(target => target.palette.length === 2)).toBe(true)
+    expect(during.filter(target => target.host === '192.168.1.21' && target.status === 'ready' && target.error !== null).every(target => target.oscPort === null)).toBe(true)
+    expect(made.watchers.at(-1)).toMatchObject({ host: '192.168.1.21', closed: false })
+  })
+
+  it('does not bounce between two unreadable addresses without waiting (D-187)', async () => {
+    const made = setup()
+    let alive = true
+    made.client.read = vi.fn(async (host: string, port: number, query: 'HOST_INFO' | null): Promise<OscQueryFetchResult> => {
+      made.fetches.push(`${host}:${String(port)}${query === null ? '' : '?HOST_INFO'}`)
+      if (!alive) throw new Error('connect ECONNREFUSED')
+      return { kind: 'json', value: query === 'HOST_INFO' ? HOST_INFO : NAMESPACE }
+    })
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
+    await made.settle()
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.21', port: 9100 })
+    made.fire(100)
+    await made.settle()
+    alive = false
+    made.fetches.length = 0
+    made.targets.handleUiFrame({ v: 1, type: 'osc.queryRefresh' }, 'c1')
+    made.fire(100)
+    await made.settle()
+    // 最初の失敗ではすぐ別のアドレスを試し、そこも読めなければ再試行の間隔(1 秒 → 2 秒 …)を待つ
+    expect(made.fetches).toEqual(['192.168.1.20:9100?HOST_INFO', '192.168.1.21:9100?HOST_INFO'])
+    expect(made.last().targets[0]!.palette).toHaveLength(2)
+    expect(made.timers.map(timer => timer.ms).filter(ms => ms !== 100)).toEqual([1_000])
+    made.fire(1_000)
+    await made.settle()
+    expect(made.fetches).toEqual(['192.168.1.20:9100?HOST_INFO', '192.168.1.21:9100?HOST_INFO', '192.168.1.20:9100?HOST_INFO'])
+    expect(made.timers.map(timer => timer.ms).filter(ms => ms !== 100)).toEqual([2_000])
+    // 読めるようになれば、そのとき試したアドレスで戻る
+    alive = true
+    made.fire(2_000)
+    await made.settle()
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.21', oscPort: 9000, status: 'ready', error: null })
+  })
+
+  it('follows an address change at once when the current address is already failing', async () => {
+    const made = setup()
+    made.client.read = vi.fn(async (host: string, port: number, query: 'HOST_INFO' | null): Promise<OscQueryFetchResult> => {
+      made.fetches.push(`${host}:${String(port)}${query === null ? '' : '?HOST_INFO'}`)
+      if (host === '192.168.1.20') throw new Error('connect EHOSTUNREACH')
+      return { kind: 'json', value: query === 'HOST_INFO' ? HOST_INFO : NAMESPACE }
+    })
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
+    await made.settle()
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.20', status: 'error' })
+    // DHCP でアドレスが変わった告知。再試行の間隔を待たずに移る
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.21', port: 9100 })
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.21', oscPort: null })
+    made.fire(100)
+    await made.settle()
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.21', oscPort: 9000, status: 'ready', error: null })
+    // 捨てた再試行が後から別のアドレスへ移さない
+    expect(made.timers.filter(timer => timer.ms === 1_000)).toEqual([])
   })
 
   it('drops a lost service and closes its WebSocket', async () => {
@@ -218,29 +323,35 @@ describe('createOscQueryTargets', () => {
   })
 
   it('drops a load in flight when the endpoint changes, and never mixes the old HOST_INFO with the new address', async () => {
-    const pending: { host: string; query: 'HOST_INFO' | null; resolve: (result: OscQueryFetchResult) => void }[] = []
+    const pending: { host: string; query: 'HOST_INFO' | null; resolve: (result: OscQueryFetchResult) => void; reject: (error: Error) => void }[] = []
     const made = setup()
-    made.client.read = vi.fn((host: string, _port: number, query: 'HOST_INFO' | null) => new Promise<OscQueryFetchResult>(resolve => {
-      pending.push({ host, query, resolve })
+    made.client.read = vi.fn((host: string, _port: number, query: 'HOST_INFO' | null) => new Promise<OscQueryFetchResult>((resolve, reject) => {
+      pending.push({ host, query, resolve, reject })
     }))
     made.targets.serviceFound({ instance: 'u', host: '192.168.1.20', port: 9100 })
     await made.settle()
     expect(pending.map(entry => `${entry.host}?${String(entry.query)}`)).toEqual(['192.168.1.20?HOST_INFO'])
-    // 読んでいる最中にアドレスが変わる
-    made.targets.serviceFound({ instance: 'u', host: '192.168.1.21', port: 9100 })
-    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.21', oscPort: null, status: 'loading' })
-    // 旧アドレスの HOST_INFO が後から返っても使わない(新アドレスの名前空間を取りに行かない)
-    pending[0]!.resolve({ kind: 'json', value: { ...HOST_INFO, OSC_PORT: 1111 } })
+    // 最初の読み込みが失敗し、再試行の読み込みが始まる
+    pending[0]!.reject(new Error('connect ETIMEDOUT'))
     await made.settle()
-    expect(pending).toHaveLength(1)
+    made.fire(1_000)
+    await made.settle()
+    expect(pending.map(entry => `${entry.host}?${String(entry.query)}`)).toEqual(['192.168.1.20?HOST_INFO', '192.168.1.20?HOST_INFO'])
+    // 読んでいる最中にアドレスが変わる(今のアドレスは読めていないので、すぐ移る)
+    made.targets.serviceFound({ instance: 'u', host: '192.168.1.21', port: 9100 })
+    expect(made.last().targets[0]).toMatchObject({ host: '192.168.1.21', oscPort: null })
+    // 旧アドレスの HOST_INFO が後から返っても使わない(新アドレスの名前空間を取りに行かない)
+    pending[1]!.resolve({ kind: 'json', value: { ...HOST_INFO, OSC_PORT: 1111 } })
+    await made.settle()
+    expect(pending).toHaveLength(2)
     expect(made.targets.destinations()).toEqual([])
     made.fire(100)
     await made.settle()
-    expect(pending.map(entry => `${entry.host}?${String(entry.query)}`)).toEqual(['192.168.1.20?HOST_INFO', '192.168.1.21?HOST_INFO'])
-    pending[1]!.resolve({ kind: 'json', value: { ...HOST_INFO, OSC_PORT: 2222 } })
+    expect(pending.map(entry => entry.host)).toEqual(['192.168.1.20', '192.168.1.20', '192.168.1.21'])
+    pending[2]!.resolve({ kind: 'json', value: { ...HOST_INFO, OSC_PORT: 2222 } })
     await made.settle()
-    expect(pending[2]?.host).toBe('192.168.1.21')
-    pending[2]!.resolve({ kind: 'json', value: NAMESPACE })
+    expect(pending[3]?.host).toBe('192.168.1.21')
+    pending[3]!.resolve({ kind: 'json', value: NAMESPACE })
     await made.settle()
     expect(made.targets.destinations()).toEqual([{ host: '192.168.1.21', oscPort: 2222, name: 'Unity' }])
   })
