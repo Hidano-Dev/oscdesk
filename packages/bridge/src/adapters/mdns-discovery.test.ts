@@ -2,7 +2,7 @@ import dgram from 'node:dgram'
 import { EventEmitter } from 'node:events'
 
 import multicastDns from 'multicast-dns'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DiscoveredService } from '../domain/oscquery-targets'
 
@@ -192,6 +192,95 @@ describe('startMdnsDiscovery の NIC の追従(HID-497)', () => {
     expect(made[0]?.socket.destroyed).toBe(true)
     made[1]?.socket.emit('ready')
     expect(discovery.state).toBe('running')
+  })
+})
+
+describe('startMdnsDiscovery の NIC が複数ある応答者(D-187)', () => {
+  // 応答の送信元(rinfo)を選べるよう、偽のソケットに応答を流す(ループバックだけの実ソケットでは送信元を変えられない)
+  function setup(queryIntervalMs = 60_000) {
+    const sockets: EventEmitter[] = []
+    const create = (() => {
+      const socket = Object.assign(new EventEmitter(), { query: () => undefined, destroy: () => undefined })
+      sockets.push(socket)
+      return socket
+    }) as unknown as Parameters<typeof startMdnsDiscovery>[0]['create']
+    const found: DiscoveredService[] = []
+    const lost: string[] = []
+    const clock = { now: 1_000_000 }
+    const discovery = startMdnsDiscovery({
+      interfaces: () => ['192.168.1.5', '10.0.0.5'], queryIntervalMs, onFound: service => found.push(service), onLost: instance => lost.push(instance),
+      logWarn: () => undefined, now: () => clock.now, create,
+    })
+    cleanups.push(() => discovery.close())
+    for (const socket of sockets) socket.emit('ready')
+    const fullName = `Unity.${SERVICE}`
+    const answer = (from: string, socket = 0, port = 9100) => sockets[socket]!.emit('response', {
+      answers: [{ name: SERVICE, type: 'PTR', ttl: 120, data: fullName }],
+      additionals: [{ name: fullName, type: 'SRV', ttl: 120, data: { port, target: 'unity.local' } }],
+    }, { address: from })
+    return { discovery, found, lost, clock, answer }
+  }
+
+  it('tells each sender address of an instance once, however often the answers alternate', () => {
+    const { discovery, found, lost, clock, answer } = setup()
+    // 問い合わせのたびに、2 つの NIC から(それぞれこちらの 2 つのソケットへ)同じインスタンスの答えが届く
+    for (let round = 0; round < 6; round += 1) {
+      discovery.query()
+      clock.now += 50
+      answer('192.168.1.20', 0)
+      answer('192.168.1.20', 1)
+      answer('10.0.0.20', 0)
+      answer('10.0.0.20', 1)
+      clock.now += 30_000
+    }
+    expect(found).toEqual([{ instance: 'Unity', host: '192.168.1.20', port: 9100 }, { instance: 'Unity', host: '10.0.0.20', port: 9100 }])
+    expect(lost).toEqual([])
+  })
+
+  it('still tells an announcement that was not asked for (a restart) from every address', () => {
+    const { discovery, found, clock, answer } = setup()
+    discovery.query()
+    answer('192.168.1.20')
+    answer('10.0.0.20')
+    found.length = 0
+    clock.now += 30_000
+    answer('192.168.1.20')
+    answer('10.0.0.20')
+    expect(found.map(service => service.host)).toEqual(['192.168.1.20', '10.0.0.20'])
+  })
+
+  it('tells all the addresses again on renotify', () => {
+    const { discovery, found, answer } = setup()
+    discovery.query()
+    answer('192.168.1.20')
+    answer('10.0.0.20')
+    found.length = 0
+    discovery.renotify()
+    expect(found.map(service => service.host)).toEqual(['192.168.1.20', '10.0.0.20'])
+  })
+
+  it('tells a still-answering address again when another one stops answering, and loses the instance only when all have', () => {
+    vi.useFakeTimers()
+    cleanups.push(() => vi.useRealTimers())
+    const { found, lost, clock, answer } = setup(1_000)
+    answer('192.168.1.20')
+    answer('10.0.0.20')
+    found.length = 0
+    // 片方の NIC だけが答え続ける
+    for (let tick = 0; tick < 4; tick += 1) {
+      clock.now += 1_000
+      vi.advanceTimersByTime(1_000)
+      clock.now += 50
+      answer('10.0.0.20')
+    }
+    expect(lost).toEqual([])
+    // 使っているアドレスが生きているかを受け取る側が確かめられるよう、残った方を 1 回だけ知らせ直す
+    expect(found).toEqual([{ instance: 'Unity', host: '10.0.0.20', port: 9100 }])
+    for (let tick = 0; tick < 4; tick += 1) {
+      clock.now += 1_000
+      vi.advanceTimersByTime(1_000)
+    }
+    expect(lost).toEqual(['Unity'])
   })
 })
 
