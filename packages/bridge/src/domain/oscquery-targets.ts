@@ -161,11 +161,11 @@ interface TargetState {
   sameApp: SameAppEndpoint[]
 }
 
-/** 設定のターゲットと同じアプリと確かめて外した mDNS のエンドポイント(D-189)。instance は、戻すときに名乗らせるインスタンス名 */
+/** 設定のターゲットと同じアプリと確かめて外した mDNS のエンドポイント(D-189)。instances は、そこを名乗っているインスタンス名(戻すときに付け直す) */
 interface SameAppEndpoint {
   host: string
   httpPort: number
-  instance: string
+  instances: string[]
   /** 告知を受けて、まだ同じアプリかを確かめている(続けて届いた告知で読み込みを重ねない) */
   checking: boolean
 }
@@ -646,8 +646,10 @@ export function createOscQueryTargets(deps: {
    * 設定のターゲットと mDNS のターゲットが同じアプリ(設定で指定した PC の別の NIC)か。起動 ID に加えて HTTP と OSC のポートも
    * 同じこと(1 つのプロセスなら必ず同じ。起動 ID を固定値で出す実装や、同じ起動 ID を指定して起動した 2 台をまとめない)
    */
+  // 設定のホストがターゲットのいる範囲の外・ホスト名のとき(設定のターゲットには範囲を当てない)は外さない: 宛先の一覧に並べて
+  // 選べるのは範囲の中のアドレスだけなので、mDNS の方を消すと、そのアプリを送り先として選べなくなる
   const isSameApp = (config: TargetState, mdns: TargetState) => hasBootId(config) && hasBootId(mdns)
-    && config.bootId === mdns.bootId && config.httpPort === mdns.httpPort && config.oscPort === mdns.oscPort
+    && config.bootId === mdns.bootId && config.httpPort === mdns.httpPort && config.oscPort === mdns.oscPort && isAllowed(config.host)
 
   /**
    * 読めたターゲットを、設定のターゲットと mDNS のターゲットの組で比べ直す。告知が届いた時点の比較(serviceFound)は、どちらかが
@@ -671,7 +673,14 @@ export function createOscQueryTargets(deps: {
       readBootId(endpoint.host, endpoint.httpPort).then(boot => {
         confirming.delete(other)
         if (!isCurrent(loaded) || !isCurrent(other) || other.host !== endpoint.host || other.httpPort !== endpoint.httpPort) return
-        if (boot !== loaded.bootId || !isSameApp(loaded, other)) return
+        if (!isSameApp(loaded, other)) return
+        if (boot === undefined) {
+          // 今は確かめられなかった(時間切れなど)。発見は同じ答えを知らせ直さないので、mDNS の方を読み直して、読めたらもう一度
+          // ここへ来る(読めなければそのターゲットが読めない状態になり、比べる組から外れる)
+          scheduleRefresh(other)
+          return
+        }
+        if (boot !== loaded.bootId) return
         dropSameApp(loaded, other)
         changed()
       }).catch((error: unknown) => {
@@ -692,7 +701,7 @@ export function createOscQueryTargets(deps: {
     if (config.name === null) config.name = instance ?? null
     if (instance !== undefined) {
       const isOther = (entry: SameAppEndpoint) => entry.host === other.host && entry.httpPort === other.httpPort
-      config.sameApp = [...config.sameApp.filter(entry => !isOther(entry)), { host: other.host, httpPort: other.httpPort, instance, checking: false }].slice(-MAX_ALTERNATE_ENDPOINTS)
+      config.sameApp = [...config.sameApp.filter(entry => !isOther(entry)), { host: other.host, httpPort: other.httpPort, instances: [...other.instances], checking: false }].slice(-MAX_ALTERNATE_ENDPOINTS)
     }
     logInfo('(INFO, BRIDGE)', `OSCQuery target ${other.id} at ${other.host}:${String(other.httpPort)} is the same app as the config target ${config.id} (same boot id); dropped.`)
     remove(other)
@@ -708,11 +717,17 @@ export function createOscQueryTargets(deps: {
     }
   }
 
+  const isListed = (entry: { host: string; httpPort: number }) => [...targets.values()].some(target =>
+    [target, ...target.alternates, ...target.left].some(other => other.host === entry.host && other.httpPort === entry.httpPort))
+
   /** 外していた別の NIC を、mDNS のターゲットとして戻す(設定のアドレスに届かない間、候補と送り先を無くさない) */
   const restoreSameApp = (config: TargetState) => {
     const entries = config.sameApp
+    // 先に空にする(覚えたままだと、告知として扱い直すときに「外したエンドポイント」として確かめるだけになる)
     config.sameApp = []
-    for (const entry of entries) foundAgain({ instance: entry.instance, host: entry.host, port: entry.httpPort })
+    for (const entry of entries) for (const instance of entry.instances) foundAgain({ instance, host: entry.host, port: entry.httpPort })
+    // 戻せなかったもの(範囲の判定の一時的な失敗・ターゲットの数の上限)は覚えたままにして、次に読めなかったときにまた試す
+    if (isCurrent(config)) config.sameApp = entries.filter(entry => !isListed(entry))
   }
 
   /**
@@ -721,6 +736,8 @@ export function createOscQueryTargets(deps: {
    * 捨ててふつうの告知として扱う(そのアドレスが別のアプリのものになった・アプリが起動し直した)
    */
   const checkSameApp = (config: TargetState, entry: SameAppEndpoint, service: DiscoveredService) => {
+    // 同じエンドポイントを別のインスタンス名でも名乗っている。戻すときに付け直せるよう覚える
+    if (!entry.instances.includes(service.instance) && entry.instances.length < MAX_INSTANCES_PER_TARGET) entry.instances.push(service.instance)
     if (entry.checking) return
     entry.checking = true
     // 告知は起動に早く気づくきっかけ(D-164)。設定のターゲットも読み直す
@@ -730,7 +747,7 @@ export function createOscQueryTargets(deps: {
       if (closed || !isCurrent(config) || !config.sameApp.includes(entry)) return
       if (typeof boot === 'string' && hasBootId(config) && boot === config.bootId) return
       config.sameApp = config.sameApp.filter(other => other !== entry)
-      serviceFound(service)
+      for (const instance of new Set([service.instance, ...entry.instances])) serviceFound({ ...service, instance })
     }).catch((error: unknown) => {
       entry.checking = false
       logWarn('(WARN, BRIDGE)', `OSCQuery target ${config.id}: could not check ${service.host}:${String(service.port)}: ${error instanceof Error ? error.message : String(error)}`)
@@ -987,8 +1004,13 @@ export function createOscQueryTargets(deps: {
       // 同じアプリとして外したエンドポイント(D-189)も、答えなくなったら忘れる(戻す先にしない)
       for (const target of targets.values()) {
         if (target.sameApp.length === 0) continue
-        target.sameApp = target.sameApp.filter(entry => entry.instance !== instance
-          || (endpoint !== undefined && !(entry.host === endpoint.host && entry.httpPort === endpoint.port)))
+        for (const entry of target.sameApp) {
+          if (endpoint !== undefined && !(entry.host === endpoint.host && entry.httpPort === endpoint.port)) continue
+          entry.instances = entry.instances.filter(name => name !== instance)
+        }
+        target.sameApp = target.sameApp.filter(entry => entry.instances.length > 0)
+        // 設定のアドレスそのものが mDNS に答えなくなった(NIC を抜いた)。読み直して確かめ、読めなければ外していた別の NIC を戻す
+        if (endpoint !== undefined && target.host === endpoint.host && target.httpPort === endpoint.port) scheduleRefresh(target)
       }
       for (const target of ownersOf(instance)) {
         if (endpoint === undefined) {
