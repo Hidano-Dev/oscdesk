@@ -534,6 +534,8 @@ export function createOscQueryTargets(deps: {
       // 起動 ID の比較と再送は受け取った側(D-169。pong の起動 ID と同じ記録)が行う。読めたたびに知らせる
       // (pong より先に HOST_INFO で起動に気づけることがある。mDNS の告知で読み直すため)
       if (bootId !== null && target.oscPort !== null) deps.onBootId?.({ host: target.host, oscPort: target.oscPort, name: target.name }, bootId)
+      // 設定のターゲットと同じアプリの mDNS のターゲットだったら、ここで外れる(監視をつながず、確かめる読み込みも出さない。D-189)
+      if (dropConfigDuplicates(target)) return
       syncWatch(target, hostInfo)
       changed()
       // 起動 ID が分かった(変わった)ので、覚えている別のエンドポイントが同じアプリかを確かめる(D-188)
@@ -617,6 +619,39 @@ export function createOscQueryTargets(deps: {
     clearTimer(target, 'retryTimer')
     clearTimer(target, 'probeTimer')
     stopWatch(target)
+  }
+
+  // ---- 設定のターゲットと同じアプリの mDNS のターゲットを、読めた時点で外す(D-189) ----
+
+  /** 今のエンドポイントを今読めていて、起動 ID を出している(前に読めた起動 ID が残っているだけのターゲットは比べない) */
+  const hasFreshBootId = (target: TargetState) => target.status === 'ready' && target.error === null && target.readHere && target.bootId !== null
+
+  /**
+   * 読めたターゲットを、設定のターゲットと mDNS のターゲットの組で比べ直す。どちらも今読めていて起動 ID が同じなら同じアプリ
+   * (設定で指定した PC の別の NIC からの告知)なので、mDNS の方を外す。告知が届いた時点の比較(serviceFound)は、どちらかが
+   * 読み込み中だと比べられず、発見は同じ答えを知らせ直さないので、そのままでは同じアプリが 2 つ並び続ける(PR #214 のレビュー)。
+   * 起動 ID が違う・出さない・片方が読めていない組は残す(別の PC を消さない。設定のターゲットが読めない間は、読める mDNS の方を
+   * 消さない)。loaded 自身を外したら true(呼び出し側は、外したターゲットの後始末を続けない)
+   */
+  const dropConfigDuplicates = (loaded: TargetState): boolean => {
+    if (!hasFreshBootId(loaded)) return false
+    const sameApp = (other: TargetState) => other !== loaded && hasFreshBootId(other) && other.bootId === loaded.bootId
+    const drop = (duplicate: TargetState, kept: TargetState) => {
+      // 設定のターゲットが名前を持たなければ(HOST_INFO が NAME を出さない)、告知のインスタンス名を引き継ぐ(告知が届いたときと同じ)
+      if (kept.name === null) kept.name = [...duplicate.instances][0] ?? null
+      logInfo('(INFO, BRIDGE)', `OSCQuery target ${duplicate.id} at ${duplicate.host}:${String(duplicate.httpPort)} is the same app as the config target ${kept.id} (same boot id); dropped.`)
+      remove(duplicate)
+    }
+    if (loaded.source === 'mdns') {
+      const config = [...targets.values()].find(other => other.source === 'config' && sameApp(other))
+      if (config === undefined) return false
+      drop(loaded, config)
+      changed()
+      return true
+    }
+    // 設定のターゲットが読めた。外した後の知らせは、呼び出し側の changed() がまとめて出す
+    for (const other of [...targets.values()]) if (other.source === 'mdns' && sameApp(other)) drop(other, loaded)
+    return false
   }
 
   // ---- 同じインスタンス名の別のエンドポイントが、同じアプリかを確かめる(D-188) ----

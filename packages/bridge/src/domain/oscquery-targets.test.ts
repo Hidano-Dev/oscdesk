@@ -652,6 +652,104 @@ describe('createOscQueryTargets', () => {
     }
   })
 
+  /** 設定のターゲット .20:9100 を持ち、ホストごとに読み込みを止めておける(release で流す)組み立て(D-189) */
+  function setupConfigWithGates(boots: Map<string, string | null>) {
+    const made = setup({ configTargets: [{ host: '192.168.1.20', port: 9100 }] })
+    const gates = new Map<string, { promise: Promise<void>; open: () => void }>()
+    const hold = (host: string) => {
+      let open = () => undefined as void
+      const promise = new Promise<void>(resolve => { open = resolve })
+      gates.set(host, { promise, open })
+    }
+    const release = (host: string) => {
+      gates.get(host)?.open()
+      gates.delete(host)
+    }
+    made.client.read = vi.fn(async (host: string, port: number, query: 'HOST_INFO' | null): Promise<OscQueryFetchResult> => {
+      made.fetches.push(`${host}:${String(port)}${query === null ? '' : '?HOST_INFO'}`)
+      await gates.get(host)?.promise
+      const boot = boots.get(host)
+      if (boot === undefined) throw new Error('connect ECONNREFUSED')
+      if (query !== 'HOST_INFO') return { kind: 'json', value: NAMESPACE }
+      const { X_OSCDESK_BOOT_ID: _unused, ...rest } = HOST_INFO
+      return { kind: 'json', value: boot === null ? rest : { ...rest, X_OSCDESK_BOOT_ID: boot } }
+    })
+    const rows = () => made.last().targets.map(target => [target.id, target.source, target.host, target.status])
+    return { ...made, hold, release, rows }
+  }
+
+  it('drops the mDNS target of the other NIC of a config target once both have loaded, whichever loads last (D-189)', async () => {
+    for (const lastToLoad of ['192.168.1.20', '192.168.1.30'] as const) {
+      for (const announceConfigFirst of [true, false]) {
+        const made = setupConfigWithGates(new Map([['192.168.1.20', 'boot-a'], ['192.168.1.30', 'boot-a']]))
+        made.hold('192.168.1.20')
+        made.hold('192.168.1.30')
+        made.targets.start()
+        // NIC が 2 枚ある 1 台。設定で指定したアドレスと、別の NIC の両方から告知が届く(どちらもまだ読み込み中)
+        const announced = announceConfigFirst ? ['192.168.1.20', '192.168.1.30'] : ['192.168.1.30', '192.168.1.20']
+        for (const host of announced) made.targets.serviceFound({ instance: 'Unity:9100', host, port: 9100 })
+        await made.settle()
+        expect(made.rows()).toEqual([['192.168.1.20:9100', 'config', '192.168.1.20', 'loading'], ['Unity:9100', 'mdns', '192.168.1.30', 'loading']])
+        // 片方だけ読めても比べられないので、まだ 2 つ
+        made.release(lastToLoad === '192.168.1.20' ? '192.168.1.30' : '192.168.1.20')
+        await made.settle()
+        expect(made.rows().map(row => row[1])).toEqual(['config', 'mdns'])
+        // もう片方も読めたら、告知を待たずに mDNS の方を外す
+        made.release(lastToLoad)
+        await made.settle()
+        expect(made.rows()).toEqual([['192.168.1.20:9100', 'config', '192.168.1.20', 'ready']])
+        expect(made.targets.destinations()).toEqual([{ host: '192.168.1.20', oscPort: 9000, name: 'Unity' }])
+        // 外したターゲットの WebSocket は残さない・間引きの読み直しが後から来ても戻らない
+        expect(made.watchers.filter(watcher => !watcher.closed).map(watcher => watcher.host)).toEqual(['192.168.1.20'])
+        made.fire(100)
+        await made.settle()
+        expect(made.rows()).toEqual([['192.168.1.20:9100', 'config', '192.168.1.20', 'ready']])
+        made.targets.close()
+      }
+    }
+  })
+
+  it('keeps the mDNS target next to a config target when the boot ids differ or are not sent (D-189)', async () => {
+    for (const boots of [['boot-a', 'boot-b'], [null, null], ['boot-a', null]] as const) {
+      const made = setupConfigWithGates(new Map<string, string | null>([['192.168.1.20', boots[0]], ['192.168.1.30', boots[1]]]))
+      made.hold('192.168.1.20')
+      made.hold('192.168.1.30')
+      made.targets.start()
+      made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.20', port: 9100 })
+      made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.30', port: 9100 })
+      made.release('192.168.1.20')
+      made.release('192.168.1.30')
+      await made.settle()
+      made.fire(100)
+      await made.settle()
+      // 起動 ID が違う別の PC・起動 ID を出さないターゲットは、同じアプリと言えないので 2 つ並んだまま
+      expect(made.rows()).toEqual([['192.168.1.20:9100', 'config', '192.168.1.20', 'ready'], ['Unity:9100', 'mdns', '192.168.1.30', 'ready']])
+      made.targets.close()
+    }
+  })
+
+  it('keeps the readable mDNS target while the config target cannot be read, and drops it when the config target is read again (D-189)', async () => {
+    const boots = new Map<string, string | null>([['192.168.1.20', 'boot-a'], ['192.168.1.30', 'boot-a']])
+    const made = setupConfigWithGates(boots)
+    made.targets.start()
+    await made.settle()
+    // 設定のアドレスが読めなくなってから(NIC を抜いた)、別の NIC の告知が届く。前に読めた起動 ID は同じでも、読める方を消さない
+    boots.delete('192.168.1.20')
+    made.targets.handleUiFrame({ v: 1, type: 'osc.queryRefresh' }, 'c1')
+    made.fire(100)
+    await made.settle()
+    made.targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.30', port: 9100 })
+    await made.settle()
+    expect(made.rows()).toEqual([['192.168.1.20:9100', 'config', '192.168.1.20', 'ready'], ['Unity:9100', 'mdns', '192.168.1.30', 'ready']])
+    expect(made.last().targets[0]!.error).toBe('connect ECONNREFUSED')
+    // 設定のアドレスがまた読めたら 1 つに戻る
+    boots.set('192.168.1.20', 'boot-a')
+    made.fire(1_000)
+    await made.settle()
+    expect(made.rows()).toEqual([['192.168.1.20:9100', 'config', '192.168.1.20', 'ready']])
+    made.targets.close()
+  })
+
   it('probes an address again after the target tried it once while it was unreadable (D-188)', async () => {
     const boots = new Map<string, string | null>([['192.168.1.20', 'boot-a']])
     const made = setupBoots(boots)
