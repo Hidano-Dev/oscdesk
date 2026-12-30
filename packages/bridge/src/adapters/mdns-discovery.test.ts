@@ -304,12 +304,18 @@ describe('startMdnsDiscovery の NIC が複数ある応答者(D-187)', () => {
     expect(lost).toEqual(['Unity@192.168.1.30:9100', 'Unity'])
   })
 
-  it('tells the sender it forgot when more addresses than it remembers announce one instance name (D-188)', () => {
-    const { discovery, lost, answer } = setup()
+  it('does not take more sender addresses of one instance name than it remembers, instead of dropping the ones it knows (D-188)', () => {
+    const { discovery, found, lost, clock, answer } = setup()
     discovery.query()
-    for (let index = 0; index < 17; index += 1) answer(`192.168.1.${String(20 + index)}`)
-    // 忘れた送信元は答えなくなっても気づけないので、受け取る側にも忘れさせる
-    expect(lost).toEqual(['Unity@192.168.1.20:9100'])
+    for (let index = 0; index < 18; index += 1) answer(`192.168.1.${String(20 + index)}`)
+    expect(found).toHaveLength(16)
+    // 次の問い合わせでも、覚えている送信元を落とし合わない(消えた・見つけ直したの知らせを繰り返さない)
+    clock.now += 30_000
+    discovery.query()
+    clock.now += 50
+    for (let index = 0; index < 18; index += 1) answer(`192.168.1.${String(20 + index)}`)
+    expect(found).toHaveLength(16)
+    expect(lost).toEqual([])
   })
 })
 

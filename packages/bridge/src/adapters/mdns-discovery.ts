@@ -161,16 +161,12 @@ export function startMdnsDiscovery(options: {
     }
     const key = `${service.host}:${String(service.port)}`
     const previous = entry.endpoints.get(key)
-    // 入れ直して、並びを「最後に答えた順」に保つ(上限で落とすのは最も古いもの、renotify で最後に知らせるのは最も新しいもの)
+    // 覚える数を超える送信元は受け付けない(覚えている送信元が答えなくなって空くまで)。古いものを落として入れ替えると、
+    // 同じインスタンス名を名乗る PC が上限より多いとき、答えるたびに互いを落とし合って、問い合わせのたびに知らせ直す(D-188)
+    if (previous === undefined && entry.endpoints.size >= MAX_ENDPOINTS_PER_INSTANCE) return
+    // 入れ直して、並びを「最後に答えた順」に保つ(renotify で最後に知らせるのは最も新しいもの)
     entry.endpoints.delete(key)
     entry.endpoints.set(key, { service, lastSeen: at })
-    while (entry.endpoints.size > MAX_ENDPOINTS_PER_INSTANCE) {
-      const oldest = entry.endpoints.entries().next()
-      if (oldest.done === true) break
-      entry.endpoints.delete(oldest.value[0])
-      // 忘れた送信元は、答えなくなったことにも気づけなくなる。受け取る側にも忘れさせる(別のターゲットとして残り続けないように。D-188)
-      options.onLost(service.instance, oldest.value[1].service)
-    }
     const unsolicited = at - lastQueryAt > ANSWER_WINDOW_MS && at - (previous?.lastSeen ?? 0) > ANSWER_WINDOW_MS
     if (previous === undefined || unsolicited) options.onFound(service)
   }
