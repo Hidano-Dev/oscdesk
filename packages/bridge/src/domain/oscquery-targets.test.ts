@@ -959,6 +959,31 @@ describe('createOscQueryTargets', () => {
     made.targets.close()
   })
 
+  it('restores the dropped NIC when the config host leaves the target networks (D-189)', async () => {
+    const made = setupBoots(new Map([['192.168.1.20', 'boot-a'], ['192.168.1.30', 'boot-a']]))
+    let allowed = (_host: string) => true
+    const frames: OscQueryTargetsFrame[] = []
+    const targets = createOscQueryTargets({
+      configTargets: [{ host: '192.168.1.20', port: 9100 }], client: made.client, isAllowedHost: host => allowed(host), mdnsState: () => 'running',
+      publish: frame => { if (frame.type === 'osc.queryTargets') frames.push(frame) }, fetchTimeoutMs: 1_000, refreshDebounceMs: 0, logInfo: () => undefined, logWarn: () => undefined,
+    })
+    const rows = () => frames[frames.length - 1]!.targets.map(target => [target.source, target.host, target.status])
+    const wait = () => new Promise(resolve => setTimeout(resolve, 20))
+    targets.start()
+    targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.30', port: 9100 })
+    await wait()
+    expect(rows()).toEqual([['config', '192.168.1.20', 'ready']])
+    // 範囲を変えて、設定のアドレスだけが外になった。範囲の中の別の NIC を戻し、告知がまた届いてもまとめ直さない
+    allowed = host => host !== '192.168.1.20'
+    targets.revalidate()
+    await wait()
+    expect(rows()).toEqual([['config', '192.168.1.20', 'ready'], ['mdns', '192.168.1.30', 'ready']])
+    targets.serviceFound({ instance: 'Unity:9100', host: '192.168.1.30', port: 9100 })
+    await wait()
+    expect(rows()).toEqual([['config', '192.168.1.20', 'ready'], ['mdns', '192.168.1.30', 'ready']])
+    targets.close()
+  })
+
   it('does not merge a config target with an mDNS target that sends the same boot id from another port (D-189)', async () => {
     const made = setupConfigWithGates(new Map([['192.168.1.20', 'boot-a'], ['192.168.1.30', 'boot-a']]))
     made.targets.start()

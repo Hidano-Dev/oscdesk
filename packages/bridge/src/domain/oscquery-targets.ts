@@ -745,7 +745,7 @@ export function createOscQueryTargets(deps: {
     readBootId(service.host, service.port).then(boot => {
       entry.checking = false
       if (closed || !isCurrent(config) || !config.sameApp.includes(entry)) return
-      if (typeof boot === 'string' && hasBootId(config) && boot === config.bootId) return
+      if (typeof boot === 'string' && hasBootId(config) && isAllowed(config.host) && boot === config.bootId) return
       config.sameApp = config.sameApp.filter(other => other !== entry)
       for (const instance of new Set([service.instance, ...entry.instances])) serviceFound({ ...service, instance })
     }).catch((error: unknown) => {
@@ -1049,6 +1049,9 @@ export function createOscQueryTargets(deps: {
         target.alternates = target.alternates.filter(entry => isAllowed(entry.host))
         target.left = target.left.filter(entry => isAllowed(entry.host))
         target.sameApp = target.sameApp.filter(entry => isAllowed(entry.host))
+        // 設定のホストが範囲の外になった(宛先の一覧に並べられなくなった)。範囲の中に残った別の NIC を、mDNS のターゲットとして戻す
+        // (まとめたままだと、そのアプリをどちらのアドレスでも送り先に選べなくなる。PR #215 のレビュー)
+        if (target.sameApp.length > 0 && !isAllowed(target.host)) restoreSameApp(target)
         if (target.source !== 'mdns' || deps.isAllowedHost(target.host)) continue
         logInfo('(INFO, BRIDGE)', `OSCQuery target ${target.id} is outside the target networks now.`)
         remove(target)
