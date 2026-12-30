@@ -307,7 +307,7 @@ public sealed class TriggeredHost : MonoBehaviour
 
 受け口は [OSCQuery](https://github.com/Vidvox/OSCQueryProposal) のサーバーとして、mDNS での告知と HTTP の JSON での名前空間を出す(受け口の実装は HID-490)。ブリッジはこれでターゲットを見つけ、操作できるものを部品の候補(パレット)として SPA に配る。見本の実装は mock-unity の `--oscquery-port`・`--mdns`(`packages/mock-unity/src/oscquery-server.ts`・`mdns-responder.ts`)。
 
-- **mDNS**: サービスの種類は `_oscjson._tcp.local`。インスタンス名に製品名とポートを入れる(同じ PC の複数のターゲットはインスタンス名で区別する)。`PTR`・`SRV`(OSCQuery の HTTP のポート)・`TXT`・`A` で答え、起動時に告知し、終了時は TTL 0 で削除を告知する。TXT は `txtvers=1` だけでよい(ブリッジは中身に頼らない)。Windows の Dnscache と 5353 を共有するので `ReuseAddress` が要る
+- **mDNS**: サービスの種類は `_oscjson._tcp.local`。インスタンス名に製品名とポートを入れる(同じ PC の複数のターゲットはインスタンス名で区別する)。同じビルドを 2 台の PC で同じポートで動かすと同じインスタンス名になるが、ブリッジは `HOST_INFO` の `X_OSCDESK_BOOT_ID` が違えば別のターゲットとして扱う(起動 ID は、どの NIC から読んでも同じ値を返すこと。起動 ID を出さない実装は 1 つのターゲットにまとまる。D-188)。`PTR`・`SRV`(OSCQuery の HTTP のポート)・`TXT`・`A` で答え、起動時に告知し、終了時は TTL 0 で削除を告知する。TXT は `txtvers=1` だけでよい(ブリッジは中身に頼らない)。Windows の Dnscache と 5353 を共有するので `ReuseAddress` が要る
 - **`GET /?HOST_INFO`**: `NAME`・`OSC_PORT`(OSC の受信ポート)・`OSC_TRANSPORT`(`UDP`)・`WS_PORT`・`EXTENSIONS` を明示し、独自の拡張 `X_OSCDESK_BOOT_ID`(起動 ID の文字列。§1)を載せる。`OSC_IP` は出さなくてよい(ブリッジは使わない)
 - **送り先**: ブリッジは HTTP を取ったアドレスの `OSC_PORT` へ OSC を送る(`OSC_IP` は使わない。複数の NIC の曖昧さを避けるため)
 - **`GET /`**: 名前空間の木全体。ノードは `FULL_PATH`・`CONTENTS`・`TYPE`・`ACCESS`・`RANGE`・`DESCRIPTION`・`EXTENDED_TYPE` を持つ。パスは ASCII に限り(OSC のパターンの文字 `?*[]{},#` と空白を使わない)、表示名は `DESCRIPTION`(UTF-8)に書く。値の無い `VALUE` は省く

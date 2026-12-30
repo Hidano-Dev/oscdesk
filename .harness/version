@@ -1,0 +1,10 @@
+{
+  "owned": [
+    ".claude/skills/linear-worker",
+    ".claude/rules/git-workflow.md",
+    ".harness/invariants.json"
+  ],
+  "ref": "main",
+  "repo": "Hidano-Dev/agentic-dev-harness",
+  "sha": "564b6c49d64f358954e679ad20d343f276eccbd3"
+}

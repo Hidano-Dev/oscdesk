@@ -12,10 +12,13 @@
   },
   "github": {
     "repo": "Hidano-Dev/oscdesk",
-    "default_branch": "main"
+    "default_branch": "develop",
+    "release_branch": "main"
   },
   "checks": {
-    "fast": ["corepack pnpm test:fast"],
+    "fast": [
+      "corepack pnpm test:fast"
+    ],
     "unity_ci": null
   },
   "review": {
@@ -24,7 +27,8 @@
       "summary_marker": "codex-pull-request-review-summary",
       "retrigger_comment": "@codex review"
     },
-    "wait_minutes": 60
+    "wait_minutes": 60,
+    "provider": "app"
   },
   "worker": {
     "max_candidates": 5,
@@ -35,19 +39,22 @@
     "enabled": true,
     "method": "merge",
     "protected_paths": [
-      ".claude/",
       ".github/",
       ".kiro/settings/",
       ".kiro/orchestration/",
-      "CLAUDE.md",
-      "AGENTS.md",
-      ".agents/",
-      ".codex/"
+      ".codex/",
+      ".harness/",
+      ".claude/settings.json",
+      ".claude/orchestration.json"
     ]
   },
   "applied_migrations": [
     "2026-10-01-protect-orchestration-config",
     "2026-10-01-auto-merge-enabled",
-    "2026-10-02-protect-root-instructions"
+    "2026-10-02-protect-root-instructions",
+    "2026-11-01-review-provider-action",
+    "2026-11-01-protected-core-tiering",
+    "2026-11-01-branch-model-keys",
+    "2026-11-26-protect-claude-orchestration-config"
   ]
 }
